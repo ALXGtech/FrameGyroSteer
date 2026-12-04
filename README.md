@@ -16,7 +16,7 @@ In a racing game, choose how far you tilt your wrist for a full turn and how gen
 
 ## Install, open the dashboard, remove
 
-Download `FrameGyroSteer-F91-RC5p2-SteamFrame.zip` from the [GitHub release](https://github.com/ALXGtech/FrameGyroSteer/releases/tag/v0.1.0-beta.1). RC5p2 is for fresh installations only.
+Download `FrameGyroSteer-F91-RC5p2-SteamFrame.zip` from the [latest GitHub release](https://github.com/ALXGtech/FrameGyroSteer/releases/latest). RC5p2 is for fresh installations only.
 
 1. **Install:** Leave Steam and SteamVR running. Extract the entire `FrameGyroSteer-F91-RC5p2-SteamFrame.zip` on Steam Frame. Open a terminal in the extracted folder and run `sh Install.sh` as your normal user. `pending: install` means the request is saved. Continue your session.
 2. **Open:** After the next normal headset boot, run `sh Install.sh status` from the extracted folder. When it shows `effective: installed (verified)` with no pending request, open **FrameGyroSteer** in the SteamVR dashboard.

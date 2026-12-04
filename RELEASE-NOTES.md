@@ -1,4 +1,4 @@
-# FrameGyroSteer beta | Бета FrameGyroSteer
+# FrameGyroSteer 1.0
 
 ## English
 
