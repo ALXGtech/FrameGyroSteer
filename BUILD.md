@@ -14,4 +14,4 @@ Repeat with a new `build-2`; compare the four printed SHA-256 values by filename
 
 ## Package contents
 
-See [component notices](THIRD_PARTY_NOTICES.md) and [candidate notes](RELEASE-NOTES.md). SDKs and binaries are separate.
+See [component notices](THIRD_PARTY_NOTICES.md) and [release notes](RELEASE-NOTES.md). SDKs and binaries are separate.

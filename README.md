@@ -63,7 +63,7 @@ Choose the destination first, then switch to `GYRO ON` to enable output.
 
 ## Set up steering
 
-The beta source includes three starting templates. `Base Steering` maps either hand to LX at ±90°. `Base Flying` maps left-hand roll and pitch to LX/LY at ±60°. `Base Space Flight` adds right-hand roll and pitch on RX/RY, also at ±60°. Each uses Grip Hold, a linear curve and 10% anti-deadzone. Pick the closest template and adapt it to your game.
+FrameGyroSteer includes three starting templates. `Base Steering` maps either hand to LX at ±90°. `Base Flying` maps left-hand roll and pitch to LX/LY at ±60°. `Base Space Flight` adds right-hand roll and pitch on RX/RY, also at ±60°. Each uses Grip Hold, a linear curve and 10% anti-deadzone. Pick the closest template and adapt it to your game.
 
 1. Open the FGS panel. Press `GYRO OFF` so it reads `GYRO ON`. In `Left Hand`, under `Left Stick`, select `LX (roll)`. A highlighted assignment is already active; pressing it again clears it. For this test, leave other motions unassigned.
 2. Choose `Grip Hold` and `Neutral Position` → `On Activation`. Under `Left X`, choose `View` to see the graph and `Edit` to tune the axis. Start with `Linear`, `Range` 90° (full output at ±90°) and `Anti-deadzone` 10% if the game ignores small turns.
