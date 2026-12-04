@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+case ${1-} in
+  -h|--help|'') echo 'Usage: sh FrameGyroSteer {preflight|install|verify|uninstall|recover}'; exit 0;;
+esac
+if [ ! -x /usr/bin/python3.14 ]; then
+  echo 'FrameGyroSteer requires system CPython 3.14 on Steam Frame.' >&2; exit 1
+fi
+unset LD_LIBRARY_PATH LD_PRELOAD PYTHONPATH PYTHONHOME
+exec /usr/bin/python3.14 -I -B -S "$(dirname -- "$0")/installer.py" "$@"
