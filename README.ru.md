@@ -1,4 +1,4 @@
-# FrameGyroSteer
+# FrameGyroSteer by ALXGtech
 
 [English](README.md) · [Лицензия](LICENSE.md) · [Уведомления о сторонних компонентах](THIRD_PARTY_NOTICES.md) · [Правила участия](CONTRIBUTING.md)
 
@@ -16,7 +16,7 @@
 
 ## Как установить, открыть панель и удалить
 
-Архив пока не опубликован. RC5p2 предназначен только для новой установки. В RC5p1 после работы панели удаление могло остаться в состоянии `pending`; не используйте его для новой установки. Живая приёмка исправления RC5p2 ещё не завершена.
+Скачайте `FrameGyroSteer-F91-RC5p2-SteamFrame.zip` со [страницы релиза GitHub](https://github.com/ALXGtech/FrameGyroSteer/releases/tag/v0.1.0-beta.1). RC5p2 предназначен только для новой установки.
 
 1. **Установить:** Оставьте Steam и SteamVR работающими. Распакуйте весь `FrameGyroSteer-F91-RC5p2-SteamFrame.zip` на Steam Frame, откройте терминал в распакованной папке и выполните `sh Install.sh` из обычной учётной записи. `pending: install` означает, что запрос сохранён. Можно продолжать сеанс.
 2. **Открыть:** После следующей обычной загрузки шлема выполните `sh Install.sh status` из распакованной папки. Если видите `effective: installed (verified)` без ожидающего запроса, откройте **FrameGyroSteer** в дашборде SteamVR.
