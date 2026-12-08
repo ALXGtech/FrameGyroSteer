@@ -69,6 +69,13 @@ Launch your VR game on Steam Frame as usual, including from the desktop or a scr
 
 This mode shares **Last used** with **PC Streaming**. Edits carry over. Choose **Save template** to keep a named copy. Untick the box to restore automatic game profiles.
 
+Tested in **Descent 1 & 2 VR** launched outside Steam. With the box unchecked, tilting did not steer the ship. With it checked, tilt steering worked.
+
+![Descent comparison: Force On off, then checked, then the ship steers left and right](https://raw.githubusercontent.com/ALXGtech/FrameGyroSteer/v1.0.1/images/descent-force-on.webp)
+
+- **Standalone Gamepad** does not have this option yet. Creating a virtual gamepad outside a Steam game is not supported by this mode.
+- **PC Streaming** does not need this option. With **GYRO ON**, it sends gyro input during streaming regardless of the game or its input mode.
+
 ## Set up steering
 
 FrameGyroSteer includes three starting templates. `Base Steering` maps either hand to LX at ±90°. `Base Flying` maps left-hand roll and pitch to LX/LY at ±60°. `Base Space Flight` adds right-hand roll and pitch on RX/RY, also at ±60°. Each uses Grip Hold, a linear curve and 10% anti-deadzone. Pick the closest template and adapt it to your game.

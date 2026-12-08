@@ -10,6 +10,11 @@
 
 Tested on Steam Frame with Descent 1 & 2 VR launched directly outside Steam: tilt steering worked with **Non-Steam Force On** checked and did not move the ship with the box unchecked.
 
+![Descent comparison: Force On off, then checked, then the ship steers left and right](https://raw.githubusercontent.com/ALXGtech/FrameGyroSteer/v1.0.1/images/descent-force-on.webp)
+
+- **Standalone Gamepad** does not have this option yet: it cannot create a virtual gamepad outside a Steam game.
+- **PC Streaming** already sends gyro input with **GYRO ON** during streaming, regardless of the game or its input mode.
+
 [Quick start](https://github.com/ALXGtech/FrameGyroSteer/blob/v1.0.1/README.md) · [Installation and upgrade](https://github.com/ALXGtech/FrameGyroSteer/blob/v1.0.1/INSTALL.md)
 
 ## Русский
@@ -19,5 +24,10 @@ Tested on Steam Frame with Descent 1 & 2 VR launched directly outside Steam: til
 - **Новый интерфейс сразу после установки.** Чистая установка открывает новый дашборд с тремя встроенными шаблонами. Если старые профили не удалось перенести, FGS открывается со стандартными настройками. Старые файлы остаются на месте.
 
 Проверено на Steam Frame: при прямом запуске Descent 1 & 2 VR вне Steam наклон управлял кораблём с включённой галочкой **Non-Steam Force On**. Без галочки корабль на наклон не реагировал.
+
+![Сравнение в Descent: без галочки, включение Force On и повороты корабля влево и вправо](https://raw.githubusercontent.com/ALXGtech/FrameGyroSteer/v1.0.1/images/descent-force-on.webp)
+
+- **Standalone Gamepad** пока без этой опции: режим не умеет создавать виртуальный геймпад вне запущенной игры Steam.
+- **PC Streaming** уже передаёт гироуправление при **GYRO ON** во время стрима, независимо от игры и её режима ввода.
 
 [Быстрый старт](https://github.com/ALXGtech/FrameGyroSteer/blob/v1.0.1/README.ru.md) · [Установка и обновление](https://github.com/ALXGtech/FrameGyroSteer/blob/v1.0.1/INSTALL.md)
