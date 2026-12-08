@@ -80,6 +80,8 @@ class UI(legacy.UI):
         self.profile_revision = None
         self.profile_ready = True
         self.pc_selected = False
+        self.force_on = False
+        self.force_frame_tab = False
         self.on_selection = None
         self.library_panel = self.on_library = self.view_set = None
         self.library_error = self.pc_error = ''
@@ -106,6 +108,9 @@ class UI(legacy.UI):
         return self.library_panel
 
     def use_profile(self, snapshot):
+        self.force_on = snapshot.get('force_on', False)
+        if self.pc_selected:
+            self.force_frame_tab = False
         revision = snapshot['profile_revision']
         if revision != self.profile_revision:
             self.clone_request = None

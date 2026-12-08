@@ -15,6 +15,7 @@ from multi_ui import (AMBER, BG, BLUE, DIM, FG, FIELDS, GREEN, GRID, LAV, OFF_RE
 
 SEVERITY = dict(ok=GREEN, warning=YELLOW, info=DIM, error=OFF_RED)
 MOTION = dict(X='roll', Y='pitch', Z='yaw')
+FORCE_BOX = (1049, 90, 1281, 161)
 
 
 def short(axis):
@@ -59,17 +60,25 @@ def buttons(ui, data=None, now=None):
         data = current_snapshot(ui, ui.last_snapshot)
     cal = calibration_ui.from_worker(ui, worker_sample(data, time.monotonic() if now is None else now))
     busy = cal.busy
+    pending_frame = ui.force_frame_tab and not ui.pc_selected
+    local_mode = 'frame_controller' if pending_frame else ui.config['output_mode']
     for i,(cmd,label) in enumerate((('output:gamepad','Standalone\nGamepad'),
                                     ('output:frame_controller','Standalone\nFrame Controller'),
                                     ('tab:pc','PC\nStreaming'))):
         pc = i==2
-        selected = ui.pc_selected if pc else not ui.pc_selected and cmd=='output:'+ui.config['output_mode']
-        allowed = not ui.library_error and (not ui.pc_error if pc else ui.pc_selected or ui.profile_ready)
+        selected = ui.pc_selected if pc else not ui.pc_selected and cmd=='output:'+local_mode
+        allowed = not ui.library_error and (not ui.pc_error if pc else ui.pc_selected or ui.profile_ready
+                                             or cmd=='output:frame_controller' and ui.library_panel is not None
+                                             or pending_frame)
         yield tile(cmd, mode_segment(i), label, BLUE if selected else None, allowed)
     yield tile('library', PROFILE, data.get('profile_label') or 'Working layout',
                enabled=ui.library_panel is not None)
+    if not ui.pc_selected and local_mode == 'frame_controller' and ui.library_panel is not None:
+        yield tile('force-on', FORCE_BOX, 'Non-Steam Force On', AMBER if ui.force_on else None,
+                   enabled=not (ui.library_error or busy))
     yield tile('off' if ui.on else 'on', MASTER, 'GYRO ON' if ui.on else 'GYRO OFF',
-               GREEN if ui.on else OFF_RED, ui.on or not (ui.library_error or busy))
+               GREEN if ui.on else OFF_RED, ui.on or not (ui.library_error or busy or
+                   pending_frame and not ui.force_on and ui.config['output_mode'] != local_mode))
     yield tile('back', rect(1509,32,44,42), '-', enabled=True)
     for hand in HANDS:
         for cmd,box,label,fill,frame,enabled in _hand_buttons(ui, hand, busy):
@@ -117,7 +126,7 @@ def buttons(ui, data=None, now=None):
         text = ('Mixed' if ui.targets else '--') if value is None else f'{value*(100 if i==2 else 1):g}{suffix}'
         yield tile('number:'+key,rect(456+250*i,1010,78,30),text,enabled=editing)
         yield tile('slider:'+key,rect(304+250*i,1041,241,24),'',enabled=editing)
-    if data.get('save_blocked'):
+    if data.get('save_blocked') and (ui.pc_selected or local_mode != 'frame_controller'):
         yield tile('recover',rect(1050,90,225,72),'Recover settings',enabled=ui.on)
 
 
@@ -126,6 +135,18 @@ def activate(ui, name):
     action,*args = name.split(':')
     if name=='back':
         ui.commands.append(('back',None))
+    elif name=='force-on':
+        ui.end_gesture()
+        ui.commands.append(('force-on', not ui.force_on))
+    elif name=='output:gamepad' and ui.force_on:
+        ui.end_gesture()
+        ui.commands.append(('force-gamepad', False))
+    elif name=='output:gamepad' and ui.force_frame_tab and not ui.pc_selected:
+        ui.force_frame_tab = False
+        if ui.profile_ready and ui.config['output_mode']!='gamepad':
+            return False
+    elif name=='output:frame_controller' and not ui.profile_ready and not ui.pc_selected:
+        ui.force_frame_tab = True
     elif name=='tab:pc' and ui.pc_selected:
         pass  # Selecting the current position must not restart the session.
     elif name=='view:edited':
@@ -252,6 +273,19 @@ def _header_control(ui, d, snap, cmd, box, label, fill, enabled):
         ui.fit_text(d,l+15,t+57,label,30,FG,r-l-62,baseline=True)
         cy = (t+b)//2
         d.line((r-28,cy-3,r-21,cy+4,r-14,cy-3),fill=FG,width=2)
+    elif cmd == 'force-on':
+        d.rounded_rectangle(box,9,fill='#2c2926' if fill else PLOT,outline='#79664d' if fill else GRID)
+        square = (l+13,t+22,l+39,t+48)
+        d.rounded_rectangle(square,5,fill=fill or PANEL,outline=fill or DIM)
+        if fill:
+            d.line(((l+19,t+34),(l+24,t+39),(l+33,t+30)),fill=PANEL,width=3,joint='curve')
+        for text,size,y,ink in ((label,17,23,fill or FG),('No Steam shortcut needed',15,47,DIM)):
+            font = ui.f[17]
+            if size != 17 or font.getlength(text) > r-l-58:
+                font = font.font_variant(size=15)
+            if font.getlength(text) > r-l-58:
+                font = font.font_variant(size=14)
+            d.text((l+49,t+y),text,font=font,fill=ink,anchor='lm')
     elif cmd in ('on','off'):
         d.rounded_rectangle(box,8,fill=fill)
         baseline = round((t+b-ui.f[30].getbbox('H',anchor='ls')[1])/2)
@@ -476,12 +510,16 @@ def render(ui, snap, now):
     if key in source:
         state['live_axes'] = [short(a) for a in axes]
     status = select_status(state,_notices(ui,data,worker,source,state,now),now)
+    if not state['blocking_error'] and data.get('startup_warning') and not ui.on:
+        status = data['startup_warning'], 'warning'
     if cal.busy and not state['blocking_error'] and status==select_status(state,None,now):
         status = cal.busy.title()+' controller: '+cal.countdown, 'warning'
     if ui.pc_selected and status==('Checking','info') and source.get('state') in ('Waiting','Recovering','Acquiring'):
         reason = source.get('reason')
         status = 'PC '+source['state']+(': '+reason if reason else ''), 'warning'
     pairs = {s:pad_readback(data,ui.pc_selected,s,now) for s in ('Left','Right')}
+    if ui.force_on and status == ('Ready','ok') and not any(v is not None for v in pairs.values()):
+        status = 'Waiting for VR app', 'info'
     controls = list(buttons(ui,data,now))
     base_key = ('hand',json.dumps([ui.config,ui.views,ui.targets,ui.selected,ui.focus,controls,
                                    data.get('active_key'),data.get('layout_source'),data.get('layout_edited'),data.get('profile_game')],sort_keys=True))

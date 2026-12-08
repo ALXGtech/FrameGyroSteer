@@ -1,17 +1,23 @@
-# FrameGyroSteer 1.0
+# FrameGyroSteer v1.0.1
+
+![Standalone Frame Controller selected, Non-Steam Force On checked, and GYRO ON](https://raw.githubusercontent.com/ALXGtech/FrameGyroSteer/v1.0.1/images/non-steam-force-on.png)
 
 ## English
 
-Steer and fly by tilting your Steam Frame controllers in flat and VR games, on Frame or streamed from a PC. See the [quick start](README.md) and [install, status and recovery guide](INSTALL.md).
+- **Non-Steam Force On.** In **Standalone Frame Controller**, tick the new box next to **GYRO ON/OFF** to use gyro with compatible standalone VR games launched outside Steam or not recognized in the library. Enable **GYRO ON** and use your configured Grip or bumper activation. The game still needs to read supported Frame controller stick input through the FGS VR layer.
+- **Shared Last used.** Non-Steam Force On and PC Streaming share one working layout. Save a named copy as a template.
+- **Updated dashboard on first launch.** Clean installations open the new dashboard with three built-in templates. If older profiles cannot be imported, FGS opens with defaults and leaves the old files in place.
 
-Queue installation or removal from the normal Steam Frame session. `pending` means the request was saved for the next normal headset boot. Keep the downloaded ZIP for status or recovery.
+Tested on Steam Frame with Descent 1 & 2 VR launched directly outside Steam: tilt steering worked with **Non-Steam Force On** checked and did not move the ship with the box unchecked.
 
-RC5p2 tracks and cleans up both runtime lock files during removal. Installation and removal were verified across two normal Steam Frame boots. The panel started with gyro output OFF, and existing profiles were preserved.
+[Quick start](https://github.com/ALXGtech/FrameGyroSteer/blob/v1.0.1/README.md) · [Installation and upgrade](https://github.com/ALXGtech/FrameGyroSteer/blob/v1.0.1/INSTALL.md)
 
 ## Русский
 
-Рулите и управляйте полётом наклоном контроллеров Steam Frame в плоских и VR-играх: на самом шлеме или при стриминге с ПК. См. [быстрый старт](README.ru.md) и [инструкцию по установке, проверке состояния и восстановлению](INSTALL.md).
+- **Non-Steam Force On.** В режиме **Standalone Frame Controller** отметьте новую галочку рядом с **GYRO ON/OFF**, чтобы использовать гироскоп в совместимых автономных VR-играх, запущенных вне Steam или не распознанных в библиотеке. Включите **GYRO ON** и используйте настроенную активацию Grip или бампером. Игра должна получать поддерживаемые оси стиков контроллеров Frame через VR-слой FGS.
+- **Общий Last used.** Non-Steam Force On и PC Streaming используют одну рабочую раскладку. Именованную копию можно сохранить как шаблон.
+- **Новый интерфейс сразу после установки.** Чистая установка открывает новый дашборд с тремя встроенными шаблонами. Если старые профили не удалось перенести, FGS открывается со стандартными настройками. Старые файлы остаются на месте.
 
-Поставьте установку или удаление в очередь из обычного сеанса Steam Frame. `pending` означает, что запрос сохранён до следующей штатной загрузки шлема. Сохраните скачанный ZIP для проверки состояния или восстановления.
+Проверено на Steam Frame: при прямом запуске Descent 1 & 2 VR вне Steam наклон управлял кораблём с включённой галочкой **Non-Steam Force On**. Без галочки корабль на наклон не реагировал.
 
-RC5p2 отслеживает и очищает оба файла блокировки при удалении. Установка и удаление проверены на двух штатных загрузках Steam Frame. Панель запустилась с выключенным гирорулём, существующие профили сохранились.
+[Быстрый старт](https://github.com/ALXGtech/FrameGyroSteer/blob/v1.0.1/README.ru.md) · [Установка и обновление](https://github.com/ALXGtech/FrameGyroSteer/blob/v1.0.1/INSTALL.md)

@@ -481,6 +481,8 @@ class Worker:
         self.preview_revision = None
         self.layout_write = self.layout_rejection = None
         self.layout_shared_selected = False
+        self.force_on = False
+        self.force_previous_mode = None
         if layout_writer is not None:
             from profile_library import PC_KEY
             layout_writer.read(PC_KEY)
@@ -543,6 +545,9 @@ class Worker:
         return self.games.target() if mode == 'gamepad' else self.vr.VRApplications().getCurrentSceneProcessId()
 
     def profile_observation(self, token=None):
+        if self.force_on:
+            from game_profiles import DEFAULT
+            return ('non-steam-force',), DEFAULT, None, ''
         (identity, data, problem), continuity = self.games.profile_token() if token is None else token
         context = (identity.key, identity.appid, continuity) if identity and not problem else None
         return context, identity, data, problem
@@ -591,6 +596,8 @@ class Worker:
         for hand in config['hands'].values():
             hand['calibration'] = None
         mode = 'pc' if key == PC_KEY else config['output_mode']
+        if self.force_on and key == PC_KEY and base is not None:
+            config['output_mode'] = base['config']['output_mode']
         if self.layout_preview and key == self.layout_preview['key']:
             base = self.layout_preview
         if base is None:
@@ -780,7 +787,7 @@ class Worker:
 
     def sync_profile(self, scene_pid=None):
         with self.lock:
-            if self.pc_selected or self.cloning:
+            if self.pc_selected or self.cloning or self.force_on:
                 return False
             token, session = self.games.hand_observation()
             context, identity, data, problem = self.profile_observation(token)
@@ -924,6 +931,8 @@ class Worker:
             elif not self.pc_selected and not self.profile_current(profile_revision):
                 raise RuntimeError('Waiting for game profile')
             config = validate(copy.deepcopy(config))
+            if self.force_on and config['output_mode'] != 'frame_controller':
+                raise ValueError('Exit Non-Steam Force On before switching output')
             for side in ('left', 'right'):
                 config['hands'][side]['calibration'] = self.config['hands'][side]['calibration']
             mode_changed = config['output_mode'] != self.config['output_mode']
@@ -974,6 +983,8 @@ class Worker:
         return PC_KEY
 
     def select_local_output(self, enabled):
+        if not enabled and self.force_on:
+            self.select_force_output(False)
         with self.lock:
             writer = self.layout_writer
             switching = self.pc_selected == enabled
@@ -1012,6 +1023,58 @@ class Worker:
             self.reset_pending = True
             self.data = {}
 
+    def select_force_output(self, enabled):
+        from game_profiles import DEFAULT
+        from profile_library import PC_KEY
+
+        writer = self.layout_writer
+        with self.lock:
+            if self.force_on == enabled:
+                return
+            if self.pc_selected or writer is None or not writer.library.hand_routes or self.cloning:
+                raise RuntimeError('Non-Steam Force On is unavailable')
+            if enabled and self.fault:
+                raise RuntimeError(self.fault)
+            key = self._layout_bound_key()
+            resume = enabled and (self.on or self.wants_on)
+            self.on = self.wants_on = False
+            self.epoch += 1
+            self.version += 1
+            self.profile_revision += 1
+            self.calibration = self.hand_binding = self.notice = None
+            self.reset_pending = True
+            self.data = {}
+            self.pad.release()
+            self.cloning = True
+        try:
+            writer.flush(key, wait=True)
+            if enabled and key != PC_KEY:
+                writer.flush(PC_KEY, wait=True)
+            row, error = writer.cached(PC_KEY)
+            if enabled and (error or row is None):
+                raise RuntimeError(error or 'Last used layout is missing')
+            with self.lock:
+                self.layout_preview = self.preview_revision = self.local_selection = None
+                self.layout_shared_selected = False
+                self.force_on = enabled
+                if enabled:
+                    self.force_previous_mode = self.config['output_mode']
+                    self._load_layout(row)
+                    self.config['output_mode'] = 'frame_controller'
+                    self.profile = DEFAULT
+                    self.profile_context = ('non-steam-force',)
+                    self.profile_label = 'Last used'
+                    self.on = self.wants_on = resume
+                else:
+                    self.config['output_mode'] = self.force_previous_mode
+                    self.force_previous_mode = None
+                    self.profile = self.profile_context = None
+                    self.profile_label = 'Waiting for Steam'
+                self.version += 1
+        finally:
+            with self.lock:
+                self.cloning = False
+
     def configure_pc_preview(self, config, path, record=None):
         writer = self.layout_writer
         if writer is not None:
@@ -1047,13 +1110,14 @@ class Worker:
     def emit_output(self, active, has_game, epoch=None, version=None):
         if self.output_allowed:
             with self.lock:
-                if self.pc_selected:
+                if self.pc_selected or self.cloning:
                     return
                 if epoch is not None and epoch != self.epoch:
                     return
                 if version is not None and version != self.version:
                     return
-                if self.profiles is not None and (not self.profile_current() or not self.profile.appid):
+                force = self.force_on and self.config['output_mode'] == 'frame_controller'
+                if self.profiles is not None and not force and (not self.profile_current() or not self.profile.appid):
                     self.pad.release()
                     return
                 if self.config['output_mode'] == 'frame_controller' and self.registration_error:
@@ -1066,7 +1130,7 @@ class Worker:
                             controller.clear()
                         self.pad.status = error
                         return
-                allowed = (self.config['output_mode'] == 'frame_controller' and (self.profiles is None or bool(has_game)) or
+                allowed = (force or self.config['output_mode'] == 'frame_controller' and (self.profiles is None or bool(has_game)) or
                            bool(has_game) and has_game == self.games.target())
                 if self.multi:
                     from multi import output_sample
@@ -1222,7 +1286,7 @@ class Worker:
                 profile['dashboard_notice'] = self.notice
             if data.get('output_problem') and not self.pc_selected and not profile.get('blocking_error'):
                 profile['blocking_error'] = data['output_problem']
-            return copy.deepcopy(dict(data, **profile, on=self.on, config=published, version=version,
+            return copy.deepcopy(dict(data, **profile, on=self.on, config=published, version=version, force_on=self.force_on,
                                       output_status=self.pad.status, writes=self.pad.writes,
                                       error=self.fault or self.pad.legacy.fault or self.data.get('error', '') or
                                       (self.registration_error() if self.registration_error and

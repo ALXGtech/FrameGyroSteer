@@ -1,32 +1,29 @@
-# FrameGyroSteer F91 RC5p2 | Steam Frame
+# FrameGyroSteer 1.0.1 | Steam Frame
 
-**First installation only. Leave Steam and SteamVR running.** Install Lepton in the default library and use SteamVR once before installing. Extract the whole ZIP into a new folder. In that folder, as the normal desktop user, run:
+## Install
 
-```sh
-sh Install.sh
-sh Install.sh status
-```
+Requires ARM64 SteamOS VR, standard system CPython 3.14, SteamVR, system Noto Sans Regular/Bold, and Lepton in the default Steam library. Start SteamVR at least once before installing. No sudo.
 
-`pending: install` means the request has been saved, not that the dashboard is installed. The extracted folder is not needed at startup. Continue your session. On the **next normal device boot**, the helper checks writer ordering, applies the transaction and requests the dashboard with SteamVR. Signing out, restarting Steam or putting the headset to sleep does not substitute for a new boot. PC streaming is not enabled at login.
+1. Download and extract all of `FrameGyroSteer-v1.0.1-SteamFrame.zip` into a new directory. Keep Steam and SteamVR running. In a terminal in that directory, run `sh Install.sh` as the normal desktop user.
+2. `pending: install` means the request is queued. The installer applies it at the next normal headset boot. A Steam restart, logout, or sleep does not apply it.
+3. After boot, run `sh Install.sh status` and look for `effective: installed (verified)` with no pending request. Open FrameGyroSteer in the SteamVR dashboard. It starts with gyro output off.
 
-After boot, `sh Install.sh status` should show `effective: installed (verified)` without a pending request. This verifies installed files and registrations, not a running overlay. Keep the ZIP for status and recovery if the installed launcher is unavailable.
+## Upgrade from 1.0.0
 
-## Remove
+Remove 1.0.0 first using its installed **Remove FrameGyroSteer** entry, or run `sh "$HOME/.local/share/FrameGyroSteer/Remove.sh"` and type `REMOVE`. Boot normally, then run `sh Install.sh status` from the **1.0.0** extract. Confirm `effective: no RC5 receipt` and no pending request before installing 1.0.1. Removal keeps your profiles. If old profiles cannot be imported, 1.0.1 opens the new dashboard with the default layout and three built-in templates, leaving the old files in place.
 
-Select **Remove FrameGyroSteer** in the applications menu, or run:
+## Remove or recover
 
-```sh
-sh "$HOME/.local/share/FrameGyroSteer/Remove.sh"
-```
+Use **Remove FrameGyroSteer** or the installed `Remove.sh` as above. Removal applies on the next boot. Keep the ZIP that started any pending operation. If the request remains pending, inspect `journalctl --user -b -u fgs-rc5-apply.service` and use `sh Install.sh recover` from that same extract; recovery also applies on the next boot. Do not manually overwrite installed files or delete an installer journal.
 
-Type `REMOVE`. `pending: uninstall` keeps the current installation usable until the next normal boot. After that boot, `sh Install.sh status` should show `effective: no RC5 receipt` without a pending request. Personal profiles and unrelated registrations are kept.
+Native notices: `maintenance.zip` > `payload/fgs-native-release-notices.zip`.
 
-## Recovery
+## Установка и обновление
 
-If a request remains pending after boot, read `journalctl --user -b -u fgs-rc5-apply.service`. Do not manually delete a journal or overwrite changed files. To withdraw a pending request or settle an interrupted transaction, extract the same RC5 ZIP and run `sh Install.sh recover` (or installed `Remove.sh recover`). Recovery is also pending until the next boot. It rolls back uncommitted changes or finishes cleanup of a committed transaction. Check status before retrying. A foreign installation, modified managed file or changed registry during recovery can require manual review.
+Нужны ARM64 SteamOS VR, системный CPython 3.14, SteamVR, системные шрифты Noto Sans Regular/Bold и Lepton в стандартной библиотеке Steam. Хотя бы раз запустите SteamVR перед установкой. `sudo` не нужен.
 
-Requires ARM64 SteamOS VR, system CPython 3.14, stock SteamVR loader, system Noto Sans Regular/Bold, standard desktop paths and one writable HOME filesystem. No sudo. Native notices: `maintenance.zip` > `payload/fgs-native-release-notices.zip`.
+Распакуйте `FrameGyroSteer-v1.0.1-SteamFrame.zip` целиком в новую папку. Из неё выполните `sh Install.sh` без закрытия Steam и SteamVR. `pending: install` означает, что запрос принят и будет выполнен при следующей обычной загрузке шлема. После загрузки выполните `sh Install.sh status`: ожидается `effective: installed (verified)` без pending. Затем откройте FGS в панели SteamVR. Гироскоп при запуске выключен.
 
-## Кратко по-русски
+Для перехода с 1.0.0 сначала удалите её через **Remove FrameGyroSteer**, введите `REMOVE` и перезагрузите шлем. В каталоге распакованной **1.0.0** выполните `sh Install.sh status`: ожидается `effective: no RC5 receipt` без pending. Затем установите 1.0.1. Удаление сохраняет старые профили. При сбое переноса 1.0.1 открывает новый интерфейс со стандартной раскладкой и тремя шаблонами, оставляя старые файлы на месте.
 
-Steam и SteamVR закрывать не нужно. Для первой установки распакуйте весь RC5 и выполните `sh Install.sh`. Для удаления выберите **Remove FrameGyroSteer** и введите `REMOVE`. `pending` означает, что запрос сохранён до следующей обычной загрузки шлема. После неё запустите `sh Install.sh status` из распакованной папки. Профили сохраняются. При прерывании используйте `sh Install.sh recover` из того же архива; восстановление тоже выполняется при следующей загрузке.
+Для диагностики незавершённой операции используйте `journalctl --user -b -u fgs-rc5-apply.service`. Запускайте `sh Install.sh recover` из распакованной версии, которая начала эту операцию. Восстановление выполняется при следующей загрузке.

@@ -347,3 +347,57 @@ def rollback_library(root):
     root = Path(root).resolve(strict=True)
     if _plain(root/POINTER).exists():
         atomic_save(root/POINTER, dict(version=1, stage=None), lambda _: None)
+
+
+def prepare_release_storage(root):
+    """Activate schema 5 before starting any production profile writer."""
+    from core import defaults
+
+    root = _plain(Path(root)).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    warning = ''
+    selector = _plain(root/POINTER)
+    try:
+        if selected_root(root) != root:
+            return ''
+    except layouts.READ_ERRORS as error:
+        warning = 'Old profiles not imported'
+        # Preserve a regular but invalid selector before replacing it.
+        if not selector.is_file():
+            raise
+        print(f'{warning}: {error}', flush=True)
+
+    stages = _plain(root.with_name('.'+root.name+'-generations'))
+    stages.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.prepare-', dir=stages) as tmp:
+        if not warning and any(root.iterdir()):
+            stage = Path(tmp)/'imported'
+            try:
+                manifest = stage_library(root, stage, {})
+                verify_library(root, stage, manifest)
+            except layouts.READ_ERRORS as error:
+                warning = 'Old profiles not imported'
+                print(f'{warning}: {error}', flush=True)
+            else:
+                final = stages/Path(tmp).name.lstrip('.')
+                stage.rename(final)
+                if os.name == 'posix':
+                    _sync_directory(stages)
+                activate_library(root, final, manifest)
+                return ''
+
+        clean = Path(tmp)/'clean'
+        atomic_save(clean/CURRENT, defaults())
+        layouts.Library(clean, view_groups=True)
+        stage = Path(tmp)/'fresh'
+        manifest = stage_library(clean, stage, {})
+        verify_library(clean, stage, manifest)
+        if selector.exists():
+            _write_bytes(stage/'prior-selector.json', bounded(selector))
+        atomic_save(stage/MANIFEST, dict(manifest, source=str(root)), lambda _: None)
+        final = stages/Path(tmp).name.lstrip('.')
+        stage.rename(final)
+        if os.name == 'posix':
+            _sync_directory(stages)
+        atomic_save(selector, dict(version=1, stage=str(final)), lambda _: None)
+        return warning

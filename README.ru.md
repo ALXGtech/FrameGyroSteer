@@ -16,9 +16,9 @@
 
 ## Как установить, открыть панель и удалить
 
-Скачайте `FrameGyroSteer-F91-RC5p2-SteamFrame.zip` со [страницы последнего релиза GitHub](https://github.com/ALXGtech/FrameGyroSteer/releases/latest). RC5p2 предназначен только для новой установки.
+Скачайте `FrameGyroSteer-v1.0.1-SteamFrame.zip` со [страницы последнего релиза GitHub](https://github.com/ALXGtech/FrameGyroSteer/releases/latest). RC5p2 предназначен только для новой установки.
 
-1. **Установить:** Оставьте Steam и SteamVR работающими. Распакуйте весь `FrameGyroSteer-F91-RC5p2-SteamFrame.zip` на Steam Frame, откройте терминал в распакованной папке и выполните `sh Install.sh` из обычной учётной записи. `pending: install` означает, что запрос сохранён. Можно продолжать сеанс.
+1. **Установить:** Оставьте Steam и SteamVR работающими. Распакуйте весь `FrameGyroSteer-v1.0.1-SteamFrame.zip` на Steam Frame, откройте терминал в распакованной папке и выполните `sh Install.sh` из обычной учётной записи. `pending: install` означает, что запрос сохранён. Можно продолжать сеанс.
 2. **Открыть:** После следующей обычной загрузки шлема выполните `sh Install.sh status` из распакованной папки. Если видите `effective: installed (verified)` без ожидающего запроса, откройте **FrameGyroSteer** в дашборде SteamVR.
 3. **Удалить:** Выберите **Remove FrameGyroSteer** или выполните `sh "$HOME/.local/share/FrameGyroSteer/Remove.sh"` и подтвердите вводом `REMOVE`. При `pending: uninstall` текущая установка остаётся рабочей. Удаление вступит в силу при следующей обычной загрузке шлема; ожидайте `effective: no RC5 receipt` без ожидающего запроса. Профили сохранятся.
 
@@ -60,6 +60,14 @@ FrameGyroSteer (FGS) всегда работает на шлеме, даже е�
 Сначала выберите, куда направить сигнал, затем включите его подачу переключателем `GYRO ON`.
 
 [<img src="images/guide-modes.png" width="650" alt="Выбран Standalone Gamepad; рядом варианты Standalone Frame Controller и PC Streaming. Гироуправление включено.">](images/guide-modes.png)
+
+### Автономные VR-игры вне Steam
+
+Запустите VR-игру на Steam Frame привычным способом, в том числе с рабочего стола или скриптом. В FGS выберите **Standalone Frame Controller**, отметьте **Non-Steam Force On** рядом с переключателем гироскопа, включите **GYRO ON** и используйте настроенную активацию Grip или бампером. Ярлык Steam не нужен, но игра должна получать поддерживаемые оси стиков контроллеров Frame через VR-слой FGS.
+
+![Выбран Standalone Frame Controller, отмечен Non-Steam Force On, гироскоп включён](https://raw.githubusercontent.com/ALXGtech/FrameGyroSteer/v1.0.1/images/non-steam-force-on.png)
+
+Этот режим и **PC Streaming** используют общий **Last used**. Правки видны в обоих режимах. Чтобы сохранить раскладку под своим именем, выберите **Save template**. Снимите галочку, чтобы вернуться к автоматическим профилям игр.
 
 ## Настройте руль
 

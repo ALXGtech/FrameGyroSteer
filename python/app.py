@@ -406,7 +406,18 @@ def run(args):
     path = Path(check)/'native-current.json' if check else Path.home()/'Documents/FrameGyroSteer/current.json'
     if check:
         Path(check).mkdir(parents=True, exist_ok=True)
-    store = Store(path, migrate_axes=True)
+    startup_warning = startup_error = ''
+    store = None
+    if check:
+        store = Store(path, migrate_axes=True)
+    else:
+        from library_migration import prepare_release_storage
+        try:
+            startup_warning = prepare_release_storage(path.parent)
+            store = Store(path, migrate_axes=True)
+        except PROFILE_ERRORS as error:
+            startup_error = f'Profile storage unavailable: {error}'
+            print(startup_error, flush=True)
     library = layout_writer = library_ui = None
     worker = None
     pc_mode = pc_service = None
@@ -422,7 +433,13 @@ def run(args):
             store.update(config, flush)
         else:
             raise RuntimeError(ui.library_error or 'Profile library unavailable')
-    ui = UI(defaults() if args.ui_check else store.config, change)
+    if store is None:
+        from hand_config import convert_config
+        ui = UI(convert_config(defaults(), {}), change)
+        ui.library_error = startup_error
+        ui.profile_ready = False
+    else:
+        ui = UI(defaults() if args.ui_check else store.config, change)
     if not check:
         ui.enable_library()
     vr.init(vr.VRApplication_Overlay)
@@ -459,7 +476,7 @@ def run(args):
             rgba = icon.convert('RGBA')
             overlay.setOverlayRaw(thumb, create_string_buffer(rgba.tobytes()), rgba.width, rgba.height, 4)
         from pc_stream_mode import PcMode, PcService, initial_pc_config
-        if not check:
+        if not check and store is not None:
             library, layout_writer = open_native_library(ui, path.parent, store.config)
             if library is not None:
                 # Do not attach ProfileFiles (v1) or give PcService a legacy
@@ -474,7 +491,7 @@ def run(args):
                 worker = Worker(vr, ui.config, store, lease, registration_error=registration.error,
                                 profiles=layout_writer, layout_writer=layout_writer)
                 ui.on_selection = worker.select_axes
-        elif not args.ui_check:
+        elif check and not args.ui_check:
             worker = Worker(vr, ui.config, store, lease, output_allowed=False)
         if worker:
             worker.start()
@@ -606,7 +623,7 @@ def run(args):
             snapshot = publish_snapshot()
             if pending_local_tab:
                 tab, deadline = pending_local_tab
-                if worker.profile_current(ui.profile_revision):
+                if worker.profile_current(ui.profile_revision) or tab == 'frame_controller' and ui.hand_routes:
                     pending_local_tab = None
                     ui.activate('output:'+tab)
                     snapshot = publish_snapshot()
@@ -701,6 +718,19 @@ def run(args):
                     ui.render(snapshot).save(Path(check)/f'native-{phase:02d}.png')
             for name, value in ui.take_commands():
                 changed = True
+                if name in ('force-on', 'force-gamepad') and worker:
+                    pending_local_tab = None
+                    try:
+                        worker.select_force_output(value)
+                        if name == 'force-gamepad':
+                            ui.force_frame_tab = False
+                            worker.sync_profile()
+                    except PROFILE_ERRORS as error:
+                        reject_action(ui, error)
+                    snapshot = publish_snapshot()
+                    if name == 'force-gamepad' and not ui.force_on:
+                        ui.activate('output:gamepad')
+                    continue
                 if name == 'calibrate' and ui.hand_routes:
                     try:
                         value = calibration_target(snapshot, value, time.monotonic())
@@ -774,7 +804,9 @@ def run(args):
                 ui.pointer('up', -1, -1)
             dirty = dirty or changed
             if renderer.ready() and (not frames or (visible and (dirty or now >= next_frame))):
-                snapshot.update(save_status=store.status(), save_blocked=store.blocked and not snapshot.get('profile_game'))
+                snapshot.update(save_status=store.status() if store else '',
+                                save_blocked=bool(store and store.blocked and not snapshot.get('profile_game')),
+                                startup_warning=startup_warning, startup_error=startup_error)
                 if renderer.submit(ui.render(snapshot)):
                     frames += 1
                     intervals.append(time.monotonic())
@@ -817,7 +849,7 @@ def run(args):
             if layout_writer is not None:
                 report['profiles_saved'] = layout_writer.close()
             try:
-                report['saved'] = store.close()
+                report['saved'] = store.close() if store else False
             finally:
                 try:
                     close_dashboard(vr, overlay, handle, thumb, renderer)
