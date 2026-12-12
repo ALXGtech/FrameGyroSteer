@@ -220,11 +220,15 @@ def telemetry(ui, source):
     if not isinstance(data,dict) or data.get('assigned',assigned)!=assigned:
         data = {}
     present = {h:v for h,v in mapping(data.get('present')).items() if h in HANDS and type(v) is bool}
-    owner = data.get('owner')
+    raw_owners = data.get('owners')
+    if raw_owners is None:
+        raw_owners = (data.get('owner'),) if data.get('owner') in HANDS else ()
     gyro_on = ui.on and data.get('gyro_on',True)
+    owners = tuple(h for h in HANDS if gyro_on and h in raw_owners and present.get(h) and assigned[h])
+    owner = owners[0] if len(owners) == 1 else None
     return dict(revision=ui.profile_revision, gyro_on=gyro_on, assigned=assigned,
                 present=present, eligible=data.get('eligible') or (),
-                owner=owner if gyro_on and owner in HANDS and present.get(owner) and assigned[owner] else None,
+                owner=owner, owners=owners,
                 needs_calibration=data.get('needs_calibration') or (), live_axes=data.get('live_axes') or (),
                 blocking_error=data.get('blocking_error'))
 
@@ -404,7 +408,9 @@ def _card(ui,d,hand,state,axes,pair):
     ui.center_label(d,box,badge,17,SEVERITY[severity])
     assigned = [a for a in ui.config['routes'][hand]['axes'].values() if a]
     active = badge=='Active'
-    angles = [(MOTION[a[-1]].title(),axes.get(a,{}).get('angle') if active else None) for a in assigned]
+    angles = [(MOTION[a[-1]].title(),
+               axes.get(a,{}).get('angle') if active and axes.get(a,{}).get('source',hand)==hand else None)
+              for a in assigned]
     line = '   '.join(f'{label} {v:+.0f}\N{DEGREE SIGN}' if v is not None else label+' --' for label,v in angles) or '--'
     side = next((s for s in ('Left','Right') if set(assigned)=={s+'_X',s+'_Y'}),None)
     # The current spec adds a stick/owner caption above paired readback. Keep
@@ -420,8 +426,14 @@ def _card(ui,d,hand,state,axes,pair):
         _cell_text(ui,d,rect(x,904+offset,217,26),line,17,DIM)
     _cell_text(ui,d,rect(x,934+offset,217,26),'Pad output' if side else 'Gyro output',19,FG,align='left')
     if side:
-        owner = state['owner'] if state['gyro_on'] else None
-        caption = side+' Stick \N{MIDDLE DOT} '+(owner.title()+' Hand' if owner else 'No gyro owner')
+        stick_axes = (side+'_X', side+'_Y')
+        stick_owners = tuple(dict.fromkeys(
+            axes[a]['source'] for a in stick_axes if a in axes and axes[a].get('source') in HANDS))
+        if not stick_owners and active:
+            stick_owners = (hand,)
+        caption = side+' Stick \N{MIDDLE DOT} '+(
+            stick_owners[0].title()+' Hand' if len(stick_owners)==1 else
+            'Left & Right' if len(stick_owners)==2 else 'No gyro owner')
         ui.fit_text(d,x,951,caption,17,DIM,217,center_y=True,center_x=True)
         font = ui.f[17]
         keys = [side[0]+c for c in 'XY']
@@ -444,7 +456,7 @@ def _card(ui,d,hand,state,axes,pair):
                 d.text((readout+width-1,mid),f'{v:+.0%}',font=font,fill=BLUE,anchor='rm')
     else:
         for i,a in enumerate(assigned):
-            value = axes.get(a,{}).get('output') if active else None
+            value = axes.get(a,{}).get('output') if active and axes.get(a,{}).get('source',hand)==hand else None
             label = short(a)+('  Yaw \N{RIGHTWARDS ARROW} LT/RT' if a.endswith('Z') else '')
             box = rect(x if a.endswith('Z') else x+56,963+i*31,217 if a.endswith('Z') else 105,28)
             d.rounded_rectangle(box,4,fill=PLOT if value is None else '#263E37',outline=GRID if value is None else '#4E8873')
@@ -473,16 +485,22 @@ def _notices(ui, data, worker, source, state, now):
     if previous and previous[0]!=context:
         previous = None
         ui.lost_notice = ui.cal_notice = ui.action_notice = None
-    owner = previous[1] if previous else None
-    if owner and state['gyro_on'] and state['owner']!=owner and state['present'].get(owner) is False:
-        ui.lost_notice = dict(kind='lost', text=owner.title()+' controller lost',
-                              revision=ui.profile_revision, at=now)
+    prev_owners = previous[1] if previous else ()
+    if isinstance(prev_owners, str):
+        prev_owners = (prev_owners,)
+    elif prev_owners is None:
+        prev_owners = ()
+    for owner in prev_owners:
+        if state['gyro_on'] and owner not in state['owners'] and state['present'].get(owner) is False:
+            ui.lost_notice = dict(kind='lost', text=owner.title()+' controller lost',
+                                  revision=ui.profile_revision, at=now)
+            break
     cal = worker.get('notice_hand'), worker.get('notice')
     if all(cal) and not data.get('dashboard_notice') and (not previous or cal!=previous[2]):
         failed = any(term in cal[1].lower() for term in ('fail','unavailable','cancel','lost','reject'))
         ui.cal_notice = dict(kind='rejected' if failed else 'calibrated', text=cal[0].title()+': '+cal[1],
                              revision=ui.profile_revision, at=now)
-    ui.hand_observation = context,state['owner'],cal
+    ui.hand_observation = context,state['owners'],cal
     return notices + [n for n in (ui.lost_notice,ui.cal_notice,ui.action_notice) if n]
 
 
@@ -501,10 +519,12 @@ def render(ui, snap, now):
                                (ui.pc_error if ui.pc_selected else data.get('error')) or pc_fault or
                                data.get('profile_error') or (save if save.startswith('Not saved') else None))
     key = 'calculated' if ui.pc_selected else 'axes'
-    owner = state['owner']
-    owned = state['assigned'].get(owner,()) if ui.tuning and owner in state['eligible'] else ()
-    axes = {a:s for a,s in mapping(source.get(key)).items() if isinstance(s,dict) and a in ui.available and short(a) in owned
-            and short(a) in state['live_axes'] and s.get('source',owner)==owner and s.get('active')
+    active_owners = tuple(h for h in state['owners'] if ui.tuning and h in state['eligible'])
+    fallback_owner = active_owners[0] if len(active_owners) == 1 else None
+    axes = {a:s for a,s in mapping(source.get(key)).items() if isinstance(s,dict) and a in ui.available
+            and (src := s.get('source', fallback_owner)) in active_owners
+            and short(a) in state['assigned'].get(src, ())
+            and short(a) in state['live_axes'] and s.get('active')
             and s.get('valid',True) and type(s.get('angle')) in (float,int) and math.isfinite(s['angle'])
             and type(s.get('output')) in (float,int) and -1 <= s['output'] <= 1}
     if key in source:

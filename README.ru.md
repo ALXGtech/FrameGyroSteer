@@ -16,9 +16,9 @@
 
 ## Как установить, открыть панель и удалить
 
-Скачайте `FrameGyroSteer-v1.0.1-SteamFrame.zip` со [страницы последнего релиза GitHub](https://github.com/ALXGtech/FrameGyroSteer/releases/latest). RC5p2 предназначен только для новой установки.
+Скачайте `FrameGyroSteer-v1.0.2-SteamFrame.zip` со [страницы последнего релиза GitHub](https://github.com/ALXGtech/FrameGyroSteer/releases/latest). RC5p2 предназначен только для новой установки.
 
-1. **Установить:** Оставьте Steam и SteamVR работающими. Распакуйте весь `FrameGyroSteer-v1.0.1-SteamFrame.zip` на Steam Frame, откройте терминал в распакованной папке и выполните `sh Install.sh` из обычной учётной записи. `pending: install` означает, что запрос сохранён. Можно продолжать сеанс.
+1. **Установить:** Оставьте Steam и SteamVR работающими. Распакуйте весь `FrameGyroSteer-v1.0.2-SteamFrame.zip` на Steam Frame, откройте терминал в распакованной папке и выполните `sh Install.sh` из обычной учётной записи. `pending: install` означает, что запрос сохранён. Можно продолжать сеанс.
 2. **Открыть:** После следующей обычной загрузки шлема выполните `sh Install.sh status` из распакованной папки. Если видите `effective: installed (verified)` без ожидающего запроса, откройте **FrameGyroSteer** в дашборде SteamVR.
 3. **Удалить:** Выберите **Remove FrameGyroSteer** или выполните `sh "$HOME/.local/share/FrameGyroSteer/Remove.sh"` и подтвердите вводом `REMOVE`. При `pending: uninstall` текущая установка остаётся рабочей. Удаление вступит в силу при следующей обычной загрузке шлема; ожидайте `effective: no RC5 receipt` без ожидающего запроса. Профили сохранятся.
 

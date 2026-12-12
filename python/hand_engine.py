@@ -1,10 +1,14 @@
-"""One physical activation edge detector per hand, one neutral and filter bank per owner."""
+"""One physical activation edge detector per hand, per-channel ownership and per-hand neutral/filters."""
 from copy import deepcopy
 
 from core import number
 from hand_owner import resolve_owner
 from multi import MOTION_AXES, axis_state, project_axis, relative_rotation
 from probe import valid_rotation
+
+
+def _channel(axis_name):
+    return 'Z' if axis_name in ('Left_Z', 'Right_Z') else axis_name
 
 
 def _presence(sample):
@@ -43,7 +47,9 @@ def _label(name):
 
 class HandEngine:
     def __init__(self):
-        self.last = self.mode = self.owner = self.reference = self.snapshot = None
+        self.last = self.mode = self.snapshot = None
+        self.channel_owners = {}
+        self.references = {}
         self.filters = {}
         self.signatures = {}
         self.armed = set()  # Released buttons, not latched outputs.
@@ -66,17 +72,19 @@ class HandEngine:
         dt = 0. if self.last is None else now - self.last
         if not 0 < dt <= .1 or self.mode != config['output_mode']:
             self.armed.clear()
-            self.owner = self.reference = None
+            self.channel_owners.clear()
+            self.references.clear()
             self.filters.clear()
         self.last, self.mode = now, config['output_mode']
 
-        assigned, present, poses, reasons = {}, {}, {}, {}
+        assigned, channels, present, poses, reasons = {}, {}, {}, {}, {}
         eligible, needs_calibration, releases = set(), set(), set()
         edges = []
-        previous = self.owner
+        previous_owners = dict(self.channel_owners)
         for hand, route in config['routes'].items():
             sample = samples.get(hand, {})
             assigned[hand] = [name for c in 'XYZ' if (name := route['axes'][c])]
+            channels[hand] = {_channel(name) for name in assigned[hand]}
             present[hand] = _presence(sample)
             poses[hand] = present[hand] is True and _pose(sample)
             fixed = route['neutral_mode'] == 'calibrated'
@@ -88,24 +96,30 @@ class HandEngine:
             if self.signatures.get(hand) != signature:
                 self.signatures[hand] = deepcopy(signature)
                 self.armed.discard(hand)
-                if previous == hand:
-                    previous = None
+                for ch, owner_hand in list(previous_owners.items()):
+                    if owner_hand == hand:
+                        del previous_owners[ch]
 
+            was_active = hand in previous_owners.values()
             usable = (gyro_on and hand != calibrating and assigned[hand] and
                       present[hand] is True and serial)
             if fixed and (not saved or saved['serial'] != serial or
                           (poses[hand] and saved['origin'] != sample['origin'])):
                 needs_calibration.add(hand)
                 usable = False
-            if previous == hand and poses[hand] and relative_rotation(self.reference, sample) is None:
+            if was_active and poses[hand] and (hand not in self.references or
+                                               relative_rotation(self.references[hand], sample) is None):
                 usable = False
 
             value, click = _control(route, sample)
             controls = (sample.get('controls_valid', sample.get('valid')) is True and
                         number(value, 0., 1.) and type(click) is bool)
             if not usable:
-                if previous == hand:
-                    previous = None
+                if was_active:
+                    for ch, owner_hand in list(previous_owners.items()):
+                        if owner_hand == hand:
+                            del previous_owners[ch]
+                    was_active = False
                 self.armed.discard(hand)
             if usable and poses[hand] and controls:
                 eligible.add(hand)
@@ -120,13 +134,13 @@ class HandEngine:
 
             # While pose is suspended a known owner can still release, but
             # neither hand can acquire from an invalid or already-held level.
-            released, edge = self._button(hand, controls and usable and (poses[hand] or hand == previous),
+            released, edge = self._button(hand, controls and usable and (poses[hand] or was_active),
                                           value, click)
             if released and route['grip_mode'] == 'hold':
                 releases.add(hand)
             at = sample.get('press_at')
             if edge and (at is None or (last is not None and number(at, last, now) and at > last)):
-                if previous == hand and route['grip_mode'] == 'toggle':
+                if was_active and route['grip_mode'] == 'toggle':
                     releases.add(hand)
                 elif hand in eligible:
                     edges.append((hand, at))
@@ -135,36 +149,75 @@ class HandEngine:
         # have a trustworthy time in the current monotonic poll interval.
         if any(at is None for _, at in edges):
             edges = [(hand, now) for hand, _ in edges]
-        retainable = eligible | ({previous} if previous else set())
-        owner = resolve_owner(previous, edges, retainable, releases)
-        if owner != self.owner:
-            # Carry the last delivered (filtered) angle, never a pending raw target.
-            carry = {}
-            if (owner and previous in eligible and previous not in releases and
-                    config['routes'][owner]['neutral_mode'] == 'grip'):
-                carry = {a:self.filters[a][1] for a in assigned[owner] if a in self.filters}
-            self.filters.clear()
-            self.reference = None
-            if owner:
-                sample = samples[owner]
-                anchor = (config['hands'][owner]['calibration'] if
-                          config['routes'][owner]['neutral_mode'] == 'calibrated' else sample)
-                self.reference = deepcopy(dict(anchor, tracking_basis=sample.get('tracking_basis')))
-                self.reference['offsets'] = carry
-            self.owner = owner
 
-        rotation = relative_rotation(self.reference, samples[owner]) if owner in eligible else None
-        if rotation is None:
-            self.filters.clear()
+        retained_active = set(previous_owners.values())
+        old_filters = self.filters
+        new_owners = {}
+        all_channels = set(previous_owners) | {ch for chs in channels.values() for ch in chs}
+        for ch in all_channels:
+            prev = previous_owners.get(ch)
+            ch_edges = [(h, at) for h, at in edges if ch in channels[h]]
+            retainable = eligible | ({prev} if prev else set())
+            winner = resolve_owner(prev, ch_edges, retainable, releases)
+            if winner is not None:
+                new_owners[ch] = winner
+
+        new_active = set(new_owners.values())
+        new_references = {}
+        new_filters = {}
+        for hand in new_active:
+            if hand in retained_active and hand in self.references:
+                owned_axes = {a for a in assigned[hand] if new_owners.get(_channel(a)) == hand}
+                new_references[hand] = self.references[hand]
+                new_filters[hand] = {a: f for a, f in old_filters.get(hand, {}).items() if a in owned_axes}
+            else:
+                # Carry the last delivered (filtered) angle on any shared axis taken over
+                # from another eligible, unreleased hand.
+                carry = {}
+                if config['routes'][hand]['neutral_mode'] == 'grip':
+                    for axis_name in assigned[hand]:
+                        ch = _channel(axis_name)
+                        if new_owners.get(ch) != hand:
+                            continue
+                        prev = previous_owners.get(ch)
+                        if (prev and prev != hand and prev in eligible and prev not in releases and
+                                axis_name in old_filters.get(prev, {})):
+                            carry[axis_name] = old_filters[prev][axis_name][1]
+                sample = samples[hand]
+                anchor = (config['hands'][hand]['calibration'] if
+                          config['routes'][hand]['neutral_mode'] == 'calibrated' else sample)
+                ref = deepcopy(dict(anchor, tracking_basis=sample.get('tracking_basis')))
+                ref['offsets'] = carry
+                new_references[hand] = ref
+                new_filters[hand] = {}
+        self.channel_owners = new_owners
+        self.references = new_references
+        self.filters = new_filters
+
+        rotations = {}
+        for hand in new_active:
+            rot = relative_rotation(self.references[hand], samples[hand]) if hand in eligible else None
+            if rot is None:
+                self.filters[hand].clear()
+            rotations[hand] = rot
+
         states = {}
         for name in MOTION_AXES:
-            source = owner if owner and name in assigned[owner] else next(
-                (h for h in assigned if name in assigned[h]), None)
+            ch = _channel(name)
+            ch_owner = new_owners.get(ch)
+            if ch_owner and name in assigned[ch_owner]:
+                source = ch_owner
+            else:
+                source = next((h for h in assigned if name in assigned[h]), None)
             state = axis_state(name, source, samples, poses.get(source, False), reasons.get(source, 'Unassigned'))
-            if rotation is not None and source == owner:
-                project_axis(state, name, config['axes'][name], rotation, self.reference, self.filters, dt)
+            if source == ch_owner and rotations.get(source) is not None and name in assigned[source]:
+                project_axis(state, name, config['axes'][name], rotations[source],
+                             self.references[source], self.filters[source], dt)
             states[name] = state
-        self.snapshot = dict(gyro_on=gyro_on, owner=owner, present=present, eligible=eligible,
+
+        owners = [h for h in ('left', 'right') if h in new_active]
+        owner = owners[0] if len(owners) == 1 else None
+        self.snapshot = dict(gyro_on=gyro_on, owner=owner, owners=owners, present=present, eligible=eligible,
                              needs_calibration=needs_calibration,
                              assigned={h: list(map(_label, names)) for h, names in assigned.items()},
                              live_axes=[_label(n) for n, state in states.items() if state['active']])

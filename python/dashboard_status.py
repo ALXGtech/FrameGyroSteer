@@ -10,6 +10,14 @@ blocking_error is the unresolved save/output error text for the active context.
 from collections.abc import Mapping
 
 
+def _owners(snapshot):
+    owners = snapshot.get('owners')
+    if owners is not None:
+        return tuple(h for h in ('left', 'right') if h in owners)
+    owner = snapshot.get('owner')
+    return (owner,) if owner in ('left', 'right') else ()
+
+
 def hand_status(snapshot, hand) -> tuple[str, str]:
     """Return the controller card label and semantic severity."""
     present = snapshot['present'].get(hand)
@@ -17,7 +25,7 @@ def hand_status(snapshot, hand) -> tuple[str, str]:
         return 'Checking', 'info'
     if not present:
         return 'Not Detected', 'warning'
-    if snapshot['gyro_on'] and snapshot['owner'] == hand:
+    if snapshot['gyro_on'] and hand in _owners(snapshot):
         return 'Active', 'ok'
     return 'Idle', 'info'
 
@@ -69,9 +77,10 @@ def select_status(snapshot, notice, now) -> tuple[str, str]:
     uncalibrated = snapshot.get('needs_calibration', ())
     ready = [hand for hand in detected if hand in snapshot['eligible'] and hand not in uncalibrated]
     if ready:
-        owner = snapshot['owner']
-        if owner in ready:
-            live = [axis for axis in snapshot['live_axes'] if axis in routes[owner]]
+        active_ready = [hand for hand in _owners(snapshot) if hand in ready]
+        if active_ready:
+            owned_axes = {axis for hand in active_ready for axis in routes[hand]}
+            live = [axis for axis in snapshot['live_axes'] if axis in owned_axes]
             if live:
                 return ', '.join(live) + ': Live tilt', 'ok'
         return 'Ready', 'ok'
