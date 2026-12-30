@@ -6,7 +6,43 @@ from core import Grip, angle_degrees, defaults as old_defaults, validate as old_
 AXES = ('Left_X', 'Left_Y', 'Right_X', 'Right_Y')
 Z_AXES = ('Left_Z', 'Right_Z')
 MOTION_AXES = AXES + Z_AXES
+JOY_AXES = ('Joy_X', 'Joy_Y', 'Joy_Z', 'Joy_Rx', 'Joy_Ry', 'Joy_Rz')
+ALL_AXES = MOTION_AXES + JOY_AXES
+JOY_WIRE_NAMES = {
+    'Joy_X': 'Joy X',
+    'Joy_Y': 'Joy Y',
+    'Joy_Z': 'Joy Z',
+    'Joy_Rx': 'Joy Rx',
+    'Joy_Ry': 'Joy Ry',
+    'Joy_Rz': 'Joy Rz',
+}
 FIELDS = ('angle_range_deg', 'input_deadzone_deg', 'anti_deadzone', 'smoothing_ms', 'base_preset', 'points')
+
+
+def short_axis(name):
+    if name in JOY_AXES:
+        return 'J' + name.split('_', 1)[1]
+    return name[0] + name[-1]
+
+
+def default_joy_axis():
+    h = old_defaults()['hands']['left']
+    return dict({k: copy.deepcopy(h[k]) for k in FIELDS}, inverted=False, curve_smooth=False)
+
+
+def validate_axis_tuning(name, a, version=4):
+    fields = set(FIELDS) | {'enabled'} | ({'inverted'} if version >= 3 else set())
+    if version == 4:
+        fields.add('curve_smooth')
+    if (not isinstance(a, dict) or set(a) != fields or type(a['enabled']) is not bool or
+            type(a.get('inverted', False)) is not bool or type(a.get('curve_smooth', False)) is not bool):
+        raise ValueError('Invalid axis fields: '+name)
+    trial = old_defaults()
+    trial['hands']['left'].update({k: a[k] for k in set(FIELDS) | {'enabled'}})
+    try:
+        old_validate(trial)
+    except ValueError as error:
+        raise ValueError(name+': '+str(error)) from error
 
 
 def migrate(config):
@@ -70,18 +106,7 @@ def validate(config):
                 route['neutral_mode'] not in ('grip', 'calibrated') or route.get('activation', 'grip') not in ('grip', 'bumper')):
             raise ValueError('Invalid single-source route: '+name)
     for name, a in config['axes'].items():
-        fields = set(FIELDS) | {'enabled'} | ({'inverted'} if version >= 3 else set())
-        if version == 4:
-            fields.add('curve_smooth')
-        if (not isinstance(a, dict) or set(a) != fields or type(a['enabled']) is not bool or
-                type(a.get('inverted', False)) is not bool or type(a.get('curve_smooth', False)) is not bool):
-            raise ValueError('Invalid axis fields: '+name)
-        trial = old_defaults()
-        trial['hands']['left'].update({k: a[k] for k in set(FIELDS) | {'enabled'}})
-        try:
-            old_validate(trial)
-        except ValueError as error:
-            raise ValueError(name+': '+str(error)) from error
+        validate_axis_tuning(name, a, version)
     if version >= 3 and all(config['axes'][a]['enabled'] for a in Z_AXES):
         raise ValueError('LT/RT is already in use by the other Z axis')
     return config
@@ -148,6 +173,24 @@ def output_sample(states):
             z = state['output']
             return mask | 48, values + [max(0., -z), max(0., z)]
     return mask, values
+
+
+def joy_output_sample(states):
+    """Return signed 16-bit (-32768..32767) values keyed by wire axis name for present JOY_AXES."""
+    out = {}
+    if not isinstance(states, dict):
+        return out
+    for name in JOY_AXES:
+        state = states.get(name)
+        if state is None:
+            continue
+        val = state.get('output') if state.get('active') else 0.
+        if val is None or not math.isfinite(val):
+            val = 0.
+        clamped = max(-1., min(1., float(val)))
+        raw = int(round(clamped * (32768 if clamped < 0 else 32767)))
+        out[JOY_WIRE_NAMES[name]] = max(-32768, min(32767, raw))
+    return out
 
 
 def calibration_required(saved, sample):
@@ -266,8 +309,8 @@ def axis_state(name, source, samples, valid, reason):
                 output=None, source=source, physical=samples.get(side, {}).get('stick_'+component))
 
 
-def project_axis(state, name, tuning, rotation, reference, filters, dt):
-    component = name[-1]
+def project_axis(state, name, tuning, rotation, reference, filters, dt, motion=None):
+    component = motion if motion is not None else name[-1]
     basis = reference['right']
     if component == 'Y':
         basis = [basis[2], 0., -basis[0]]

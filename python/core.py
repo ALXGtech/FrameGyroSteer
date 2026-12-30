@@ -103,12 +103,12 @@ def axis_config(config):
 
 def enabled_axes(config):
     """Ordered union of assigned outputs; two hands can address the same output."""
-    from multi import MOTION_AXES
+    from multi import ALL_AXES
     if config.get('schema_version') == 5:
         assigned = {out for route in config['routes'].values() for out in route['axes'].values()}
     else:
         assigned = {out for out, tuning in config['axes'].items() if tuning['enabled']}
-    return [out for out in MOTION_AXES if out in assigned]
+    return [out for out in ALL_AXES if out in assigned]
 
 
 def curve(hand, u):

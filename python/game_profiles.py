@@ -10,7 +10,7 @@ import threading
 import time
 
 from core import defaults, enabled_axes, validate
-from multi import AXES, MOTION_AXES, migrate
+from multi import ALL_AXES, AXES, JOY_AXES, MOTION_AXES, migrate
 from settings import atomic_save, unique_object
 
 SHORTCUT = 1073741824
@@ -166,7 +166,7 @@ class SteamIdentity:
 
 
 def selection(config, axes):
-    if not isinstance(axes, (list, tuple, set)) or any(a not in MOTION_AXES for a in axes):
+    if not isinstance(axes, (list, tuple, set)) or any(a not in ALL_AXES for a in axes):
         raise ValueError('Invalid profile axis selection')
     return [a for a in enabled_axes(config) if a in axes]
 
@@ -174,7 +174,10 @@ def selection(config, axes):
 def view_selection(config, axes):
     """Keep one enabled axis in focus; encode Show All as the full axis list."""
     active = selection(config, axes)
-    return active if len(axes)==1 and active else list(MOTION_AXES)
+    if len(axes) == 1 and active:
+        return active
+    assigned = enabled_axes(config)
+    return list(assigned) if any(a in JOY_AXES for a in assigned) else list(MOTION_AXES)
 
 
 def record(config, view, edit):

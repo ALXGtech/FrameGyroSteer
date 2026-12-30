@@ -87,8 +87,210 @@ class PcDashboardStatus:
             self.row = dict(state='Fault', reason='PC status unavailable: '+(str(error) or type(error).__name__))
             # PcService advances its systemd poll deadline before running the query.
             self.retry_at = time.monotonic()+.5
-            service.next_poll = 0.
+            if hasattr(service, 'reset_poll'):
+                service.reset_poll()
+            else:
+                service.next_poll = 0.
         return previous != (self.row, mode.on)
+
+
+class PcCalibrationResume:
+    """Resume PC Streaming ON after a 2 s hand calibration finishes."""
+    def __init__(self):
+        self.pending = False
+        self.side = None
+        self.revision = None
+        self.armed_at = 0.
+        self.prior_notice_at = None
+        self.seen_busy = False
+        self.deadline = 0.
+
+    def arm(self, side, revision, now, *, prior_notice_at=None, timeout_s=5.0):
+        self.pending = True
+        self.side = side
+        self.revision = revision
+        self.armed_at = now
+        self.prior_notice_at = prior_notice_at
+        self.seen_busy = False
+        self.deadline = now + timeout_s
+
+    def cancel(self):
+        self.pending = False
+        self.side = None
+        self.revision = None
+        self.armed_at = 0.
+        self.prior_notice_at = None
+        self.seen_busy = False
+        self.deadline = 0.
+
+    def should_resume(self, snapshot, now, *, pc_selected=True):
+        if not self.pending:
+            return False
+        if not pc_selected or snapshot.get('profile_revision') != self.revision:
+            self.cancel()
+            return False
+        busy = snapshot.get('calibrating')
+        if busy == self.side:
+            self.seen_busy = True
+            return False
+        if busy is not None:
+            self.cancel()
+            return False
+        sample_time = snapshot.get('sample_time')
+        has_frame = (
+            not isinstance(sample_time, bool)
+            and isinstance(sample_time, (int, float))
+            and math.isfinite(sample_time)
+        )
+        notice = snapshot.get('dashboard_notice') or {}
+        at = notice.get('at') if isinstance(notice, dict) else None
+        fresh_notice = (
+            isinstance(notice, dict)
+            and notice.get('hand') == self.side
+            and notice.get('kind') in ('calibrated', 'rejected')
+            and not isinstance(at, bool) and isinstance(at, (int, float))
+            and at >= self.armed_at
+            and (self.prior_notice_at is None or at > self.prior_notice_at)
+        )
+        if (self.seen_busy and has_frame) or fresh_notice or now >= self.deadline:
+            self.cancel()
+            return True
+        return False
+
+
+def resume_pc_calibration(ui, pc_mode, pc_status, pc_cal_resume, snapshot, now, publish_snapshot):
+    """Auto-resume PC Streaming after calibration and preserve its notice across epoch reset."""
+    cal_side = pc_cal_resume.side
+    cal_notice = snapshot.get('dashboard_notice')
+    if not pc_cal_resume.should_resume(snapshot, now, pc_selected=bool(pc_mode and pc_mode.pc)):
+        return False, snapshot
+    if not (pc_mode.pc and not pc_mode.on):
+        return False, snapshot
+    resumed = False
+    try:
+        pc_mode.dispatch('on')
+        resumed = True
+    except PROFILE_ERRORS as error:
+        reject_action(ui, error)
+    pc_status.invalidate()
+    ui.on = pc_mode.on
+    snapshot = publish_snapshot()
+    if (resumed and ui.hand_routes and isinstance(cal_notice, dict)
+            and cal_notice.get('hand') == cal_side
+            and cal_notice.get('kind') in ('calibrated', 'rejected')
+            and cal_notice.get('text')):
+        ui.set_action_notice(cal_notice['kind'], cal_notice['text'])
+    return True, snapshot
+
+
+def cancel_pc_calibration_for_command(name, value, pc_mode, pc_cal_resume, worker):
+    """Cancel pending VRLink calibration auto-resume on explicit tab/power commands."""
+    if name == 'tab' and value == 'pc' and pc_mode.pc:
+        return False
+    if not pc_cal_resume.pending:
+        return False
+    if worker and pc_cal_resume.side:
+        worker.command('cancel_calibration', pc_cal_resume.side)
+    pc_cal_resume.cancel()
+    return True
+
+
+class PcJoySwitchState:
+    """Rate-limit retry of pc_service.stop() during mixed -> pure Joy transition."""
+    def __init__(self):
+        self.retry_at = 0.
+        self.failed_version = None
+
+    def reset(self):
+        self.retry_at = 0.
+        self.failed_version = None
+
+
+def prepare_pc_calibration(ui, pc_mode, pc_status, pc_joy_only, pc_cal_resume, value, publish_snapshot,
+                           now=time.monotonic):
+    """Prepare PC Streaming for hand calibration; returns (proceed, target_value, snapshot)."""
+    if pc_joy_only:
+        return True, value, publish_snapshot()
+    was_pc_on = bool(pc_mode.on)
+    cal_side = getattr(value, 'side', value)
+    if was_pc_on:
+        try:
+            pc_mode.dispatch('off')
+            pc_status.invalidate()
+            ui.on = False
+            snapshot = publish_snapshot()
+        except PROFILE_ERRORS as error:
+            reject_action(ui, error)
+            return False, None, publish_snapshot()
+    else:
+        snapshot = publish_snapshot()
+    if ui.hand_routes:
+        try:
+            value = calibration_target(snapshot, cal_side, now())
+        except ValueError as error:
+            if was_pc_on:
+                try:
+                    pc_mode.dispatch('on')
+                    reject_action(ui, error)
+                except PROFILE_ERRORS as resume_err:
+                    reject_action(ui, f'{error}; resume failed: {resume_err}')
+                pc_status.invalidate()
+                ui.on = pc_mode.on
+                snapshot = publish_snapshot()
+            else:
+                reject_action(ui, error)
+            return False, None, snapshot
+    if was_pc_on:
+        prev_notice = snapshot.get('dashboard_notice') or {}
+        prev_at = (prev_notice.get('at')
+                   if isinstance(prev_notice, dict) and prev_notice.get('hand') == cal_side
+                   else None)
+        pc_cal_resume.arm(cal_side, snapshot.get('profile_revision'), now(), prior_notice_at=prev_at)
+    return True, value, snapshot
+
+
+def maybe_switch_pc_to_joy_only(ui, worker, pc_service, pc_mode, pc_status, switch_state, now, snap=None):
+    """Switch active mixed PC Streaming to pure Joy without VRLink producer."""
+    if not (pc_mode.on and worker and pc_service):
+        return False, False
+    from pc_stream_mix import destinations, joy_destinations
+    if snap is None:
+        snap = worker.snapshot()
+    snap_cfg = snap.get('config')
+    snap_ver = snap.get('version')
+    if snap_ver != switch_state.failed_version:
+        switch_state.reset()
+    if not (snap.get('profile_ready') and isinstance(snap_cfg, dict)
+            and not destinations(snap_cfg) and joy_destinations(snap_cfg)):
+        return False, False
+    if now < switch_state.retry_at:
+        return False, False
+    try:
+        pc_service.stop()
+    except PROFILE_ERRORS as error:
+        switch_state.retry_at = now + 2.0
+        switch_state.failed_version = snap_ver
+        reject_action(ui, error)
+        return False, True
+    switch_state.reset()
+    worker.set_pc_joy_armed(True)
+    worker.set_pc_stream_active(True)
+    pc_status.invalidate()
+    ui.on = True
+    return True, True
+
+
+def poll_pc_vrlink_status(ui, worker, pc_service, pc_mode, pc_status, switch_state, now, snap=None):
+    """Poll VRLink PC service first, then switch to pure Joy if still active."""
+    changed = pc_status.poll(pc_service, pc_mode)
+    switched, switch_changed = maybe_switch_pc_to_joy_only(
+        ui, worker, pc_service, pc_mode, pc_status, switch_state, now, snap=snap)
+    if switched:
+        return True, True, True
+    if worker:
+        worker.set_pc_stream_active(pc_mode.on)
+    ui.on = pc_mode.on
+    return False, changed or switch_changed, False
 
 
 class DashboardLibrary:
@@ -422,6 +624,8 @@ def run(args):
     worker = None
     pc_mode = pc_service = None
     pc_status = PcDashboardStatus()
+    pc_cal_resume = PcCalibrationResume()
+    pc_joy_switch = PcJoySwitchState()
     pending_local_tab = None
     registration = None
     seen_version = 0
@@ -496,12 +700,32 @@ def run(args):
         if worker:
             worker.start()
 
-        def publish_snapshot():
+        pc_joy_only = False
+
+        def publish_snapshot(raw_snap=None):
             nonlocal seen_version
-            snap = worker.snapshot() if worker else {}
+            snap = raw_snap if raw_snap is not None else (worker.snapshot() if worker else {})
             if pc_mode.pc:
                 identity = snap.get('profile_revision'), snap.get('version')
-                snap = dict(snap, pc_stream=pc_status.for_layout(snap.get('config'), pc_mode.on, identity), output_status='')
+                if pc_joy_only and pc_mode.on:
+                    axes_map = snap.get('axes') or {}
+                    live_state = 'Tilt active' if any(r.get('active') for r in axes_map.values()) else 'Ready'
+                    stream_row = dict(
+                        state=live_state,
+                        config=snap.get('config'),
+                        calculated=axes_map,
+                        dashboard_status=snap.get('dashboard_status') or {},
+                        pc_bridge=snap.get('pc_bridge') or {},
+                    )
+                    if 'sample_time' in snap:
+                        stream_row['stamp_ms'] = snap['sample_time'] * 1000.
+                else:
+                    stream_row = pc_status.for_layout(snap.get('config'), pc_mode.on, identity)
+                    from hand_dashboard import merge_pc_bridge_status
+                    merged = merge_pc_bridge_status(snap.get('pc_bridge'), stream_row.get('pc_bridge'))
+                    if merged:
+                        snap = dict(snap, pc_bridge=merged)
+                snap = dict(snap, pc_stream=stream_row, output_status='')
                 if pc_service and pc_service.preview_active and not snap.get('layout_preview') and layout_writer:
                     if layout_writer.status(PC_KEY) == 'Saved':
                         try:
@@ -552,16 +776,57 @@ def run(args):
                 seen_version,ui.config = snap['version'],snap['config']
                 ui.profile_revision = None
         def start_pc():
+            nonlocal pc_joy_only
             if not pc_service:
                 return  # Synthetic check path only; native entry requires PcService.
+            from pc_stream_mix import destinations, joy_destinations
+            cfg = worker.snapshot().get('config') if worker else ui.config
+            if not destinations(cfg) and joy_destinations(cfg):
+                # Pure Virtual Joy PC Streaming: skip VRLink producer, stream UDP directly.
+                pc_joy_only = True
+                worker.set_pc_joy_armed(True)
+                return
+            pc_joy_only = False
+            worker.set_pc_joy_armed(False)
+            worker.set_pc_stream_active(True)
             # A clone disarms the worker too. Explicit ON restores its preview
             # from the current v2 destination before starting the producer.
             start_pc_preview(worker, pc_service, library, layout_writer, ui.profile_revision)
 
-        def update_pc_status():
-            changed = pc_status.poll(pc_service, pc_mode)
-            ui.on = pc_mode.on
-            return changed
+        def stop_pc():
+            nonlocal pc_joy_only
+            was_joy_only = pc_joy_only
+            pc_joy_only = False
+            if worker:
+                worker.set_pc_joy_armed(False)
+                worker.set_pc_stream_active(False)
+            if pc_service and not was_joy_only:
+                pc_service.stop()
+
+        def update_pc_status(raw_snap=None):
+            nonlocal pc_joy_only
+            if pc_joy_only:
+                from pc_stream_mix import destinations, joy_destinations
+                if raw_snap is None and worker:
+                    raw_snap = worker.snapshot()
+                cfg = raw_snap.get('config') if worker and raw_snap is not None else ui.config
+                if destinations(cfg) or not joy_destinations(cfg):
+                    pc_joy_only = False
+                    if worker:
+                        worker.set_pc_joy_armed(False)
+                        worker.set_pc_stream_active(False)
+                    pc_mode.on = False
+                    ui.on = False
+                    return True, True
+                if worker:
+                    worker.set_pc_stream_active(pc_mode.on)
+                ui.on = pc_mode.on
+                return False, False
+            switched, changed, invalidate_snap = poll_pc_vrlink_status(
+                ui, worker, pc_service, pc_mode, pc_status, pc_joy_switch, time.monotonic(), snap=raw_snap)
+            if switched:
+                pc_joy_only = True
+            return changed, invalidate_snap
 
         def defer_local_tab(tab):
             nonlocal pending_local_tab
@@ -569,8 +834,7 @@ def run(args):
             # game. Bind this tab choice to the first fresh local observation.
             pending_local_tab = tab, time.monotonic()+2
 
-        pc_mode = PcMode(local_output,start_pc,
-                          pc_service.stop if pc_service else lambda: None)
+        pc_mode = PcMode(local_output, start_pc, stop_pc)
         if not check:
             keyboard = OverlayKeyboard(vr, overlay, handle, ui.library_panel.keyboard_result,
                                        preview=ui.library_panel.keyboard_preview)
@@ -578,6 +842,7 @@ def run(args):
             def open_library_panel():
                 nonlocal pending_local_tab
                 pending_local_tab = None
+                pc_cal_resume.cancel()
                 library_ui.open()
             ui.on_library = open_library_panel
         scenario = None
@@ -611,6 +876,8 @@ def run(args):
                 try:
                     if pc_service.requested():
                         pending_local_tab = None
+                        pc_cal_resume.cancel()
+                        pc_joy_switch.reset()
                         ui.end_gesture()
                         pc_mode.dispatch('pc-select')
                         ui.pc_selected,ui.on = pc_mode.pc,pc_mode.on
@@ -618,9 +885,19 @@ def run(args):
                 except PROFILE_ERRORS as error:
                     reject_action(ui, error)
                     changed = True
+                raw_snap = None
                 if pc_mode.pc:
-                    changed |= update_pc_status()
-            snapshot = publish_snapshot()
+                    raw_snap = worker.snapshot() if worker else None
+                    pc_changed, invalidate_snap = update_pc_status(raw_snap)
+                    changed |= pc_changed
+                    if invalidate_snap:
+                        raw_snap = None
+            else:
+                raw_snap = None
+            snapshot = publish_snapshot(raw_snap)
+            resumed_changed, snapshot = resume_pc_calibration(
+                ui, pc_mode, pc_status, pc_cal_resume, snapshot, now, publish_snapshot)
+            changed |= resumed_changed
             if pending_local_tab:
                 tab, deadline = pending_local_tab
                 if worker.profile_current(ui.profile_revision) or tab == 'frame_controller' and ui.hand_routes:
@@ -718,8 +995,12 @@ def run(args):
                     ui.render(snapshot).save(Path(check)/f'native-{phase:02d}.png')
             for name, value in ui.take_commands():
                 changed = True
+                if name == 'scan_pc_bridge' and worker:
+                    worker.start_pc_bridge_scan(manual=True)
+                    continue
                 if name in ('force-on', 'force-gamepad') and worker:
                     pending_local_tab = None
+                    pc_cal_resume.cancel()
                     try:
                         worker.select_force_output(value)
                         if name == 'force-gamepad':
@@ -738,16 +1019,14 @@ def run(args):
                         reject_action(ui, error)
                         continue
                 if name=='calibrate' and pc_mode.pc:
-                    try:
-                        pc_mode.dispatch('off')
-                        pc_status.invalidate()
-                        ui.on = False
-                        snapshot = publish_snapshot()
-                    except PROFILE_ERRORS as error:
-                        reject_action(ui, error)
+                    proceed, value, snapshot = prepare_pc_calibration(
+                        ui, pc_mode, pc_status, pc_joy_only, pc_cal_resume, value, publish_snapshot)
+                    if not proceed:
                         continue
                 if name=='tab' or name=='on' and pc_mode.pc:
                     pending_local_tab = None
+                    cancel_pc_calibration_for_command(name, value, pc_mode, pc_cal_resume, worker)
+                    pc_joy_switch.reset()
                     ui.message = ''
                     try:
                         if name=='tab':
@@ -762,6 +1041,7 @@ def run(args):
                         snapshot = publish_snapshot()
                     continue
                 if name == 'quit':
+                    pc_cal_resume.cancel()
                     running = False
                 elif name == 'back':
                     try:
@@ -771,6 +1051,7 @@ def run(args):
                     except Exception as error:
                         reject_action(ui, error)
                 elif name == 'recover':
+                    pc_cal_resume.cancel()
                     try:
                         store.recover()
                         ui.config = axis_config(store.config)
@@ -781,6 +1062,8 @@ def run(args):
                 elif worker:
                     if name == 'on':
                         pending_local_tab = None
+                        pc_cal_resume.cancel()
+                        pc_joy_switch.reset()
                     worker.command(name, value)
                     if name == 'on' and not value and layout_writer is not None:
                         snapshot = publish_snapshot()
@@ -795,14 +1078,21 @@ def run(args):
                     ui.end_gesture()
                 elif library_ui.dispatch():
                     changed = True
+                    pc_cal_resume.cancel()
+                    pc_joy_switch.reset()
                     # Drop pre-mutation status/readback before submitting the
                     # first frame with the replacement destination/config.
+                    raw_snap = None
                     if pc_mode.pc:
-                        update_pc_status()
-                    snapshot = publish_snapshot()
+                        raw_snap = worker.snapshot() if worker else None
+                        _, invalidate_snap = update_pc_status(raw_snap)
+                        if invalidate_snap:
+                            raw_snap = None
+                    snapshot = publish_snapshot(raw_snap)
             elif not visible and ui.drag:
                 ui.pointer('up', -1, -1)
             dirty = dirty or changed
+            active_ui = bool(ui.tuning or snapshot.get('calibrating'))
             if renderer.ready() and (not frames or (visible and (dirty or now >= next_frame))):
                 snapshot.update(save_status=store.status() if store else '',
                                 save_blocked=bool(store and store.blocked and not snapshot.get('profile_game')),
@@ -814,8 +1104,8 @@ def run(args):
                         print(json.dumps(dict(kind='dashboard_ready', pid=os.getpid(), master_on=ui.on,
                                               check_mode=bool(check), output_writes=0)), flush=True)
                 dirty = False
-                next_frame = now + (1/30 if ui.tuning else .25)
-            time.sleep(.005 if visible and ui.tuning else .03)
+                next_frame = now + (1/30 if active_ui else .25)
+            time.sleep(.005 if visible and active_ui else .03)
         if check:
             if scenario:
                 report['native_event_checks'] = scenario.results
@@ -834,6 +1124,8 @@ def run(args):
                     pc_service.stop()
                 except (OSError,subprocess.SubprocessError) as error:
                     print('PC Streaming cleanup: '+str(error),flush=True)
+            if pc_service is not None:
+                pc_service.close()
             if worker:
                 worker.stop()
                 report['output_writes'] = worker.pad.writes

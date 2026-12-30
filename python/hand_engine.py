@@ -3,7 +3,7 @@ from copy import deepcopy
 
 from core import number
 from hand_owner import resolve_owner
-from multi import MOTION_AXES, axis_state, project_axis, relative_rotation
+from multi import ALL_AXES, MOTION_AXES, axis_state, project_axis, relative_rotation, short_axis
 from probe import valid_rotation
 
 
@@ -42,7 +42,11 @@ def _control(route, sample):
 
 
 def _label(name):
-    return name[0] + name[-1]
+    return short_axis(name)
+
+
+_NORMAL_DT_MAX = .1
+_HITCH_DT_MAX = .5
 
 
 class HandEngine:
@@ -53,6 +57,11 @@ class HandEngine:
         self.filters = {}
         self.signatures = {}
         self.armed = set()  # Released buttons, not latched outputs.
+        self.events = []
+        self._suspended = {}
+
+    def _emit(self, kind, **fields):
+        self.events.append(dict(kind=kind, **fields))
 
     def _button(self, hand, enabled, value, click):
         """Return (release level, fresh press), consuming even an ignored press."""
@@ -68,22 +77,37 @@ class HandEngine:
         return False, False
 
     def update(self, config, samples, now, calibrating, gyro_on):
+        self.events = []
         last = self.last
         dt = 0. if self.last is None else now - self.last
-        if not 0 < dt <= .1 or self.mode != config['output_mode']:
+        mode_changed = self.mode != config['output_mode']
+        if mode_changed or not (0. < dt <= _HITCH_DT_MAX) or (dt > _NORMAL_DT_MAX and not self.channel_owners):
+            if self.channel_owners:
+                reason = 'mode_changed' if mode_changed else 'dt_gap'
+                self._emit('steer_dropped', reason=reason, owners=dict(self.channel_owners),
+                           dt_ms=round(dt * 1000., 2), old_mode=self.mode, new_mode=config['output_mode'])
             self.armed.clear()
             self.channel_owners.clear()
             self.references.clear()
             self.filters.clear()
+            self._suspended.clear()
+        elif dt > _NORMAL_DT_MAX:
+            # Preserve active ownership and neutral across brief hitches (<= 0.5 s),
+            # matching schema 4 Route.update while clearing filters and arming state.
+            self._emit('steer_dt_hitch', owners=dict(self.channel_owners), dt_ms=round(dt * 1000., 2))
+            self.armed.clear()
+            self.filters.clear()
         self.last, self.mode = now, config['output_mode']
 
-        assigned, channels, present, poses, reasons = {}, {}, {}, {}, {}
+        assigned, assigned_motion, channels, present, poses, reasons = {}, {}, {}, {}, {}, {}
         eligible, needs_calibration, releases = set(), set(), set()
+        release_reasons = {}
         edges = []
         previous_owners = dict(self.channel_owners)
         for hand, route in config['routes'].items():
             sample = samples.get(hand, {})
             assigned[hand] = [name for c in 'XYZ' if (name := route['axes'][c])]
+            assigned_motion[hand] = {name: c for c in 'XYZ' if (name := route['axes'][c])}
             channels[hand] = {_channel(name) for name in assigned[hand]}
             present[hand] = _presence(sample)
             poses[hand] = present[hand] is True and _pose(sample)
@@ -94,6 +118,14 @@ class HandEngine:
             signature = (serial, route['activation'], route['grip_mode'], fixed,
                          assigned[hand], saved)
             if self.signatures.get(hand) != signature:
+                old_sig = self.signatures.get(hand)
+                if hand in previous_owners.values():
+                    fields = ('serial', 'activation', 'grip_mode', 'fixed', 'assigned', 'calibration')
+                    changed = ([f for f, o, n in zip(fields, old_sig, signature) if o != n]
+                               if old_sig else list(fields))
+                    self._emit('steer_dropped', hand=hand, reason='signature_changed', changed=changed,
+                               serial=serial, old_serial=old_sig[0] if old_sig else None,
+                               diag=sample.get('diag'))
                 self.signatures[hand] = deepcopy(signature)
                 self.armed.discard(hand)
                 for ch, owner_hand in list(previous_owners.items()):
@@ -107,8 +139,10 @@ class HandEngine:
                           (poses[hand] and saved['origin'] != sample['origin'])):
                 needs_calibration.add(hand)
                 usable = False
+            rel_mismatch = False
             if was_active and poses[hand] and (hand not in self.references or
                                                relative_rotation(self.references[hand], sample) is None):
+                rel_mismatch = True
                 usable = False
 
             value, click = _control(route, sample)
@@ -116,6 +150,31 @@ class HandEngine:
                         number(value, 0., 1.) and type(click) is bool)
             if not usable:
                 if was_active:
+                    why = []
+                    if not gyro_on:
+                        why.append('gyro_off')
+                    if hand == calibrating:
+                        why.append('calibrating')
+                    if not assigned[hand]:
+                        why.append('unassigned')
+                    if present[hand] is not True:
+                        why.append('not_present')
+                    if not serial:
+                        why.append('no_serial')
+                    if hand in needs_calibration:
+                        why.append('needs_calibration')
+                    if rel_mismatch:
+                        why.append('no_reference' if hand not in self.references else 'origin_or_basis_mismatch')
+                    ref = self.references.get(hand)
+                    ref_basis = ref.get('tracking_basis') if ref else None
+                    sample_basis = sample.get('tracking_basis')
+                    self._emit('steer_dropped', hand=hand, reason='+'.join(why) or 'unusable',
+                               present=present[hand], pose=poses[hand], serial=serial,
+                               ref_origin=ref.get('origin') if ref else None,
+                               sample_origin=sample.get('origin'),
+                               ref_basis_id=ref_basis[0] if ref_basis else None,
+                               sample_basis_id=sample_basis[0] if sample_basis else None,
+                               diag=sample.get('diag'))
                     for ch, owner_hand in list(previous_owners.items()):
                         if owner_hand == hand:
                             del previous_owners[ch]
@@ -138,10 +197,15 @@ class HandEngine:
                                           value, click)
             if released and route['grip_mode'] == 'hold':
                 releases.add(hand)
+                if was_active:
+                    release_reasons[hand] = ('hold_released', dict(
+                        activation=route['activation'], value=value, click=click, controls=controls))
             at = sample.get('press_at')
             if edge and (at is None or (last is not None and number(at, last, now) and at > last)):
                 if was_active and route['grip_mode'] == 'toggle':
                     releases.add(hand)
+                    release_reasons[hand] = ('toggle_edge_release', dict(
+                        activation=route['activation'], value=value, click=click, controls=controls))
                 elif hand in eligible:
                     edges.append((hand, at))
 
@@ -163,6 +227,20 @@ class HandEngine:
                 new_owners[ch] = winner
 
         new_active = set(new_owners.values())
+        for ch in sorted(all_channels):
+            prev = previous_owners.get(ch)
+            winner = new_owners.get(ch)
+            if prev and winner and winner != prev:
+                self._emit('steer_handover', channel=ch, from_hand=prev, to_hand=winner)
+        for hand in sorted(retained_active - new_active):
+            reason, detail = release_reasons.get(hand, ('owner_lost', {}))
+            self._emit('steer_dropped', hand=hand, reason=reason, **detail)
+        for hand in sorted(new_active - retained_active):
+            owned_chs = sorted(ch for ch, h in new_owners.items() if h == hand)
+            route = config['routes'][hand]
+            self._emit('steer_acquired', hand=hand, channels=owned_chs,
+                       activation=route['activation'], grip_mode=route['grip_mode'],
+                       neutral_mode=route['neutral_mode'])
         new_references = {}
         new_filters = {}
         for hand in new_active:
@@ -186,7 +264,8 @@ class HandEngine:
                 sample = samples[hand]
                 anchor = (config['hands'][hand]['calibration'] if
                           config['routes'][hand]['neutral_mode'] == 'calibrated' else sample)
-                ref = deepcopy(dict(anchor, tracking_basis=sample.get('tracking_basis')))
+                base_anchor = {k: v for k, v in anchor.items() if k != 'diag'}
+                ref = deepcopy(dict(base_anchor, tracking_basis=sample.get('tracking_basis')))
                 ref['offsets'] = carry
                 new_references[hand] = ref
                 new_filters[hand] = {}
@@ -202,7 +281,8 @@ class HandEngine:
             rotations[hand] = rot
 
         states = {}
-        for name in MOTION_AXES:
+        eval_axes = [name for name in ALL_AXES if name in config['axes']]
+        for name in eval_axes:
             ch = _channel(name)
             ch_owner = new_owners.get(ch)
             if ch_owner and name in assigned[ch_owner]:
@@ -212,8 +292,33 @@ class HandEngine:
             state = axis_state(name, source, samples, poses.get(source, False), reasons.get(source, 'Unassigned'))
             if source == ch_owner and rotations.get(source) is not None and name in assigned[source]:
                 project_axis(state, name, config['axes'][name], rotations[source],
-                             self.references[source], self.filters[source], dt)
+                             self.references[source], self.filters[source], dt,
+                             motion=assigned_motion[source].get(name))
             states[name] = state
+
+        for h in list(self._suspended):
+            if h not in new_active:
+                del self._suspended[h]
+        for hand in sorted(new_active):
+            owned_axes = [a for a in assigned[hand] if new_owners.get(_channel(a)) == hand]
+            inactive_axes = [a for a in owned_axes if not states[a]['active']]
+            if inactive_axes:
+                if not poses[hand]:
+                    s_reason = 'pose_invalid'
+                elif hand not in eligible:
+                    s_reason = 'controls_invalid'
+                elif rotations.get(hand) is None:
+                    s_reason = 'relative_rotation_none'
+                else:
+                    s_reason = 'project:' + str(states[inactive_axes[0]]['reason'])
+                if self._suspended.get(hand) != s_reason:
+                    self._suspended[hand] = s_reason
+                    self._emit('steer_suspended', hand=hand, reason=s_reason, axes=inactive_axes,
+                               present=present[hand], pose=poses[hand],
+                               diag=samples.get(hand, {}).get('diag'))
+            elif hand in self._suspended:
+                prev_reason = self._suspended.pop(hand)
+                self._emit('steer_resumed', hand=hand, after=prev_reason)
 
         owners = [h for h in ('left', 'right') if h in new_active]
         owner = owners[0] if len(owners) == 1 else None

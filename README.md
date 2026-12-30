@@ -4,34 +4,34 @@
 
 ![FrameGyroSteer: steer and fly with a tilt of your wrist. Flat or VR. On Steam Frame or streamed from PC.](images/banner-en.png)
 
-**If you can steer with a stick, you can steer by tilting your wrist.** FrameGyroSteer maps the tilt of your Steam Frame controllers to the left and right sticks of a gamepad or to the sticks on the Frame VR controllers. The game receives the same stick input it already uses, so you don't need a separate gyro mod for each game.
+**If you can steer with a stick, you can steer by tilting your wrist.** FrameGyroSteer maps the tilt of your Steam Frame controllers to gamepad sticks, native Frame VR controller sticks, or six independent Virtual Joy axes (`Joy_X..Joy_Rz`). The game receives standard stick or joystick input, so you do not need a separate gyro mod for each game.
 
-In a racing game, choose how far you tilt your wrist for a full turn and how gently the wheel responds near the center. In a flight sim, use one hand for pitch and roll and the other for the second stick. FrameGyroSteer is free and runs on the headset, whether you play flat or in VR, locally or streamed from a PC.
+In a racing game, choose how far you tilt your wrist for a full turn and how gently the wheel responds near center. In a flight or space sim, mix stick axes and up to six independent Virtual Joy axes across both hands. FrameGyroSteer is free and runs on the headset, whether you play flat or in VR, locally on Steam Frame or streamed from a Windows PC.
 
-![Aircar dashboard showing tilt input on both sticks](images/aircar-active.png)
+![FrameGyroSteer v1.1.0 dashboard showing PC Streaming with VR and JOY axes and online PC Bridge](images/guide-v110-ui-overview.png)
 
-*Aircar demo: start with both wrists in a comfortable neutral position. With `GYRO ON`, use each hand's activation button, then tilt the controllers. Rolling the left wrist sideways moves LX; tipping it forward or back moves LY. The same tilts on the right move RX and RY.*
+*FrameGyroSteer v1.1.0 dashboard: assign Roll, Pitch, and Yaw for each hand via the 1-click Axis Routing popover (`PAD` / `VR` / `JOY`), tune response curves live, and monitor PC Bridge status directly from the top bar.*
 
 [Watch a drive with motion controls](https://www.youtube.com/watch?v=TSsdyM_nV_k) · The video shows an earlier dashboard.
 
 ## Install, open the dashboard, remove
 
-Download `FrameGyroSteer-v1.0.2-SteamFrame.zip` from the [latest GitHub release](https://github.com/ALXGtech/FrameGyroSteer/releases/latest). RC5p2 is for fresh installations only.
+Download `FrameGyroSteer-v1.1.0-SteamFrame.zip` from the [latest GitHub release](https://github.com/ALXGtech/FrameGyroSteer/releases/latest). For **Virtual Joy (`vJoy`) axes during PC Streaming**, also download the optional `Frame-PC-Bridge-v1.1.0-Windows.zip` on your Windows PC.
 
-1. **Install:** Leave Steam and SteamVR running. Extract the entire `FrameGyroSteer-v1.0.2-SteamFrame.zip` on Steam Frame. Open a terminal in the extracted folder and run `sh Install.sh` as your normal user. `pending: install` means the request is saved. Continue your session.
+1. **Install on Steam Frame:** Leave Steam and SteamVR running. Extract the entire `FrameGyroSteer-v1.1.0-SteamFrame.zip` on Steam Frame. Open a terminal in the extracted folder and run `sh Install.sh` as your normal user. `pending: install` means the request is saved. Continue your session.
 2. **Open:** After the next normal headset boot, run `sh Install.sh status` from the extracted folder. When it shows `effective: installed (verified)` with no pending request, open **FrameGyroSteer** in the SteamVR dashboard.
-3. **Remove:** Choose **Remove FrameGyroSteer** or run `sh "$HOME/.local/share/FrameGyroSteer/Remove.sh"` and confirm with `REMOVE`. With `pending: uninstall` the current installation remains usable. Removal takes effect on the next normal headset boot; expect `effective: no RC5 receipt` with no pending request. Your profiles are kept.
+3. **Remove:** Choose **Remove FrameGyroSteer** or run `sh "$HOME/.local/share/FrameGyroSteer/Remove.sh"` and confirm with `REMOVE`. With `pending: uninstall` the current installation remains usable. Removal takes effect on the next normal headset boot; expect `effective: no RC5 receipt` with no pending request. Your profiles in `~/Documents/FrameGyroSteer` are kept.
 
-[Installation requirements and troubleshooting](INSTALL.md)
+[Installation, upgrade, and troubleshooting](INSTALL.md)
 
 ## Quick start: take your first turn
 
 Choose a racing game that steers with the left stick.
 
-1. With the gyro off and the dashboard closed, steer with the physical left stick. If the car doesn't turn, check the game's stick binding before setting up tilt.
-2. On Frame, open FrameGyroSteer in the Steam dashboard. [Choose the mode for your game](#choose-where-the-game-runs), then select `Base Steering` in the template library. If your library doesn't have it, [set up steering by hand](#set-up-steering).
-3. Switch to `GYRO ON`. Hold the controller comfortably, squeeze and hold Grip, then tilt your wrist sideways. Watch `LX` (left stick, horizontal) on the graph: a larger tilt makes a sharper turn. Release Grip and squeeze again to set a new center.
-4. **Close the Steam dashboard** and try the same gesture in the game. While the quick menu or overlay is open, you can see the tilt on the graph, but the game doesn't receive it.
+1. With the gyro off and the dashboard closed, steer with the physical left stick. If the car does not turn, check the game's stick binding before setting up tilt.
+2. On Frame, open FrameGyroSteer in the SteamVR dashboard. [Choose the mode for your game](#choose-where-the-game-runs), then open the profile selector and pick `Base Steering` from the template library. If your library does not have it, [set up axes with the 1-click popover](#updated-interface-and-working-with-axes).
+3. Switch to `GYRO ON`. Hold the controller comfortably, squeeze and hold Grip, then tilt your wrist sideways. Watch `Left X` on the graph: a larger tilt makes a sharper turn. Release Grip and squeeze again to set a new center.
+4. **Close the Steam dashboard** and try the same gesture in the game. While the quick menu or overlay is open, you can see the tilt on the graph, but the game does not receive it.
 
 ## Gyro controls in games
 
@@ -49,118 +49,129 @@ FrameGyroSteer (FGS) always runs on the headset, even when the game runs on a PC
 
 ## Choose where the game runs
 
-The panel runs on Steam Frame in all three modes. For a game running on the headset, choose by the input the game expects. If the PC runs the game and streams it to Frame, choose `PC Streaming`, whether you play on a flat screen or in VR.
+The panel runs on Steam Frame in all three top modes. Choose by where the game runs and what input it expects.
 
 | Game and input | Setup |
 |---|---|
-| Local game with gamepad input | In Steam on Frame, set the controllers to act as a gamepad for the game. Check its Steam Input layout: moving the physical left stick sideways should steer with FGS off. Choose `Standalone Gamepad` in the panel. |
-| Local game with VR-controller stick input | Keep the game's VR-controller bindings. Check what each physical stick does with FGS off. Choose `Standalone Frame Controller` to drive those stick axes by tilting your hands. |
-| Flat or VR game streamed from PC | Start the usual Steam stream. Check the physical stick's binding in the host game and choose `PC Streaming` on Frame. You don't need to switch to gamepad mode on the headset or install FGS on Windows. |
+| Local game with gamepad or Virtual Joy input | Choose `Standalone Gamepad`. Stick axes drive a virtual gamepad (`PAD` tag); Virtual Joy axes (`JOY` tag) expose a standalone Linux `/dev/uinput` joystick (`FGS Virtual Stick`) with no PC needed. |
+| Local game with VR-controller stick input | Keep the game's VR-controller bindings. Choose `Standalone Frame Controller` (`VR` tag) to drive Frame controller sticks by tilting your hands. |
+| Flat or VR game streamed from PC | Start the usual Steam stream and choose `PC Streaming`. Stick axes (`VR` tag) travel natively over VRLink with **no Windows app required**. To also send Virtual Joy axes (`JOY` tag) to Windows `vJoy`, run the optional `Frame-PC-Bridge.exe` on your PC. |
 
 Choose the destination first, then switch to `GYRO ON` to enable output.
 
 [<img src="images/guide-modes.png" width="650" alt="Standalone Gamepad selected beside Standalone Frame Controller and PC Streaming; gyro output is on.">](images/guide-modes.png)
 
-### Non-Steam standalone VR games
+### Non-Steam standalone VR games and pure Virtual Joy
 
-Launch your VR game on Steam Frame as usual, including from the desktop or a script. In FGS, choose **Standalone Frame Controller**, tick **Non-Steam Force On** next to the gyro switch, then turn on **GYRO ON** and use your configured Grip or bumper activation. The game does not need a Steam shortcut, but it needs to read supported Frame controller stick input through the FGS VR layer.
+Launch your VR or Linux game on Steam Frame as usual, including from the desktop or a script. In FGS, choose **Standalone Frame Controller** (or **Standalone Gamepad** when only `JOY` axes are assigned), tick **Non-Steam Force On** next to the gyro switch, then turn on **GYRO ON** and use your configured Grip or bumper activation.
 
-![Standalone Frame Controller selected, Non-Steam Force On checked, and GYRO ON](https://raw.githubusercontent.com/ALXGtech/FrameGyroSteer/v1.0.1/images/non-steam-force-on.png)
+![Standalone Frame Controller selected, Non-Steam Force On checked, and GYRO ON](images/non-steam-force-on.png)
 
 This mode shares **Last used** with **PC Streaming**. Edits carry over. Choose **Save template** to keep a named copy. Untick the box to restore automatic game profiles.
 
 Tested in **Descent 1 & 2 VR** launched outside Steam. With the box unchecked, tilting did not steer the ship. With it checked, tilt steering worked.
 
-![Descent comparison: Force On off, then checked, then the ship steers left and right](https://raw.githubusercontent.com/ALXGtech/FrameGyroSteer/v1.0.1/images/descent-force-on.webp)
+![Descent comparison: Force On off, then checked, then the ship steers left and right](images/descent-force-on.webp)
 
-- **Standalone Gamepad** does not have this option yet. Creating a virtual gamepad outside a Steam game is not supported by this mode.
-- **PC Streaming** does not need this option. With **GYRO ON**, it sends gyro input during streaming regardless of the game or its input mode.
+- **Standalone Gamepad (stick axes):** creating a virtual gamepad outside a Steam game is not supported yet; pure `JOY` Virtual Stick profiles do support **Non-Steam Force On**.
+- **PC Streaming:** does not need this option. With **GYRO ON**, it sends gyro input during streaming regardless of the game.
 
-## Set up steering
+## Updated interface and working with axes
 
-FrameGyroSteer includes three starting templates. `Base Steering` maps either hand to LX at ±90°. `Base Flying` maps left-hand roll and pitch to LX/LY at ±60°. `Base Space Flight` adds right-hand roll and pitch on RX/RY, also at ±60°. Each uses Grip Hold, a linear curve and 10% anti-deadzone. Pick the closest template and adapt it to your game.
+Version `1.1.0` replaces the old static axis button grid with compact **Axis Routing** selectors on both hand cards and a **1-click output popover**.
 
-1. Open the FGS panel. Press `GYRO OFF` so it reads `GYRO ON`. In `Left Hand`, under `Left Stick`, select `LX (roll)`. A highlighted assignment is already active; pressing it again clears it. For this test, leave other motions unassigned.
-2. Choose `Grip Hold` and `Neutral Position` → `On Activation`. Under `Left X`, choose `View` to see the graph and `Edit` to tune the axis. Start with `Linear`, `Range` 90° (full output at ±90°) and `Anti-deadzone` 10% if the game ignores small turns.
-3. Hold the controller as if holding a wheel straight ahead. Squeeze Grip and roll your wrist left, then right: LX should move to opposite sides on the graph. Hold the angle steady and shift your hand sideways: LX should stay put. Release Grip to stop steering; grip again to set a new center.
-4. **Close the Steam Overlay to test in the game.** While the dashboard has focus, use the FGS graph to check motion. For a hand-over-hand wheel, repeat step 1 in `Right Hand`, assigning the same `LX (roll)` and `Grip Hold`. Release one grip and steer with the other. If steering is reversed, select LX under `Invert Axis`.
+### 1. Output tags (`PAD`, `VR`, `JOY`)
 
-Compare the input angle with the stick output. In this example `Roll +35°` produces `LX +45%`. LY is also assigned so you can see the two-axis pad; pitch stays at zero.
+Every assigned axis displays a color-coded destination badge so you can verify routing at a glance:
+- **`PAD` (blue):** virtual gamepad stick/trigger axis in `Standalone Gamepad` mode (`Left Stick LX/LY`, `Right Stick RX/RY`, shared `LT/RT`).
+- **`VR` (blue):** native Frame VR controller stick/trigger axis in `Standalone Frame Controller` and `PC Streaming` (via VRLink, zero Windows software required).
+- **`JOY` (green):** independent bipolar Virtual Joy axis (`Joy X`, `Joy Y`, `Joy Z`, `Joy Rx`, `Joy Ry`, `Joy Rz`, range `-100..+100%`). Works standalone via Linux `/dev/uinput` (`FGS Virtual Stick`) or in `PC Streaming` via `Frame-PC-Bridge.exe` -> Windows `vJoy`.
 
-[<img src="images/guide-steering.png" width="420" alt="Left hand using Grip Hold and LX (roll); the pad moves right while pitch stays centered.">](images/guide-steering.png)
+### 2. Assigning, inverting, and clearing axes (1-click popover)
 
-## Set up flight controls
+Each hand card (`Left Hand` and `Right Hand`) lists three wrist motions under **Axis Routing**:
+- **Roll** (tilting wrist sideways like turning a wheel or rolling a wing)
+- **Pitch** (tipping controller nose up or down)
+- **Yaw** (turning controller left or right horizontally)
 
-Start with `Base Flying`. Hold the left Grip and use one wrist for both axes: tilt sideways for roll (LX), then tip the controller forward or back for pitch (LY). If the nose drops when you want it to rise, invert LY. `Base Space Flight` adds your right hand to drive the right stick. The game's own bindings determine what each stick does.
+1. Click the dropdown button under **Roll**, **Pitch**, or **Yaw** to open the **Output Popover**.
+2. Pick **Off (Unassigned)** to clear the motion, a compatible **Stick** axis (`PAD` / `VR`), or any free **Virtual Joy (`JOY`)** axis (`Joy X..Joy Rz`).
+3. To reverse direction for any assigned motion, press **Invert** directly above that axis selector.
+4. You can assign the same output axis on **both hands** for hand-over-hand steering (last-press handoff smoothly carries the live angle). Assigning the same output axis twice on the **same hand** is prevented automatically.
 
-Turn on `View` for the axes you want to see and tilt one controller at a time to see which stick responds. Gamepad output gives you four stick axes and one more axis split across LT/RT. You can leave other actions on the buttons.
+[<img src="images/guide-v110-axis-popover.png" width="680" alt="Left Hand Axis Routing and open 1-click Yaw Output popover showing Off, VR stick triggers, Joy X through Joy Rz, and Scan LAN.">](images/guide-v110-axis-popover.png)
 
-For push-on, push-off control, choose `LB Toggle` for the left hand and `RB Toggle` for the right. Press once to engage and again to release. Blue buttons show assigned axes even when the hand reads `Idle`.
+### 3. Multi-axis Virtual Joy (up to 6 live curves)
 
-[<img src="images/guide-flight.png" width="420" alt="Left roll and pitch assigned to LX and LY; right roll and pitch assigned to RX and RY while the right hand is idle.">](images/guide-flight.png)
+You can mix stick axes and Virtual Joy axes in the same profile, or map all six motions across both hands to `Joy X..Joy Rz` for 6DOF space and flight sims:
+- Use the **View** row (`Viewing` highlighted blue for stick axes, green for `JOY` axes) to choose which curves appear in the central grid (1 to 6 plots dynamically resize to fit).
+- Use the **Edit** row (gold border) to select one or more axes to tune together with **Linear / Wide / Aggressive / Relaxed**, **Round corners**, **Range**, **Deadzone**, **Anti-deadzone**, and **Smoothing**.
+- Press **Apply** to copy the reference axis curve onto all other selected `Edit` axes.
 
-## Center, curves and saved layouts
+[<img src="images/guide-v110-virtual-joy-6axes.png" width="680" alt="Six simultaneous Virtual Joy curves (Joy X through Joy Rz) active across both hands with live tilt angles and output readouts.">](images/guide-v110-virtual-joy-6axes.png)
 
-- **Center:** `On Activation` takes your current pose as neutral each time you engage. For a repeatable center, choose `Fixed`, press `Set (2s)` and hold that hand still in its neutral pose for two seconds. Calibrate the other hand separately. `Grip Toggle` latches on one press and releases on the next; LB (left) and RB (right) also offer Hold and Toggle.
+### 4. PC Streaming with Virtual Joy (`Frame-PC-Bridge.exe`)
+
+Stick axes (`VR` tag) work over Steam Link / VRLink with no PC setup. When a `PC Streaming` profile includes at least one `JOY` axis (`Joy X..Joy Rz`), the top header shows the **`PC Bridge`** status button (`PC Bridge: Online | vJoy #1 | Scan`) and the popover footer exposes **`Scan LAN`**.
+
+1. On your Windows PC, download and extract `Frame-PC-Bridge-v1.1.0-Windows.zip`, then launch **`Frame-PC-Bridge.exe`** (single portable executable, no installer).
+2. If any checklist dot is amber or red, click **`Prepare PC (1-Click)`** (one UAC prompt). Before modifying anything, it saves a restore snapshot in `%LOCALAPPDATA%\FrameUniversalCockpit\`, opens inbound Windows Firewall `UDP 39721` (Private), installs missing pinned official `ViGEmBus` / `vJoy` drivers if needed, and configures the default **1-slot vJoy (`Slot #1` at DirectInput `DI[0]`)** so games reading joystick `#0` always see the active device.
+3. Click **`Verify All`** (no UAC) to confirm `UDP: PASS | ViGEmBus: PASS | vJoy #1 (1-slot): PASS | DI[0] OK`.
+4. On Steam Frame in `PC Streaming` mode, click **`PC Bridge`** in the header (or **`Scan LAN`** inside the axis popover). Once it reads `PC Bridge: Online`, close the dashboard and bind `Joy X..Joy Rz` in your PC game.
+5. Need to undo everything on Windows later? Click **`Restore Original State`** to roll back firewall rules, bridge-created vJoy slots, and bridge-installed drivers cleanly from the snapshot. *(If you simultaneously run a second bridge client with its own vJoy device, tick `Dual vJoy slots` and run `Prepare PC` again.)*
+
+[<img src="images/guide-v110-pc-bridge.png" width="520" alt="Frame PC Bridge Windows window showing Ready status, 1-Slot Default vJoy Slot #1 at DI[0], and Verify All PASS.">](images/guide-v110-pc-bridge.png)
+
+## Set up steering and flight controls
+
+FrameGyroSteer includes three starting templates: `Base Steering` (either hand to `LX` at ±90°), `Base Flying` (left-hand roll/pitch to `LX/LY` at ±60°), and `Base Space Flight` (adds right-hand roll/pitch on `RX/RY` at ±60°). Each uses Grip Hold, a linear curve, and 10% anti-deadzone.
+
+1. Open FGS and switch `GYRO OFF` -> `GYRO ON`.
+2. Choose **Activation** per hand (`Grip Hold`, `Grip Toggle`, `LB/RB Hold`, or `LB/RB Toggle`).
+3. Choose **Neutral Position**: **`On Activation`** sets your current wrist pose as zero on each press; **`Fixed`** uses a repeatable calibrated pose via **`Set (2s)`**.
+4. **Close the SteamVR overlay** before testing in the game. While the dashboard has focus, watch the live curves and `Live output` bars on each hand card.
 
 [<img src="images/guide-center.png" width="460" alt="On Activation and Fixed: Set first; the Calibrate (2 s) prompt requests a neutral pose that has not yet been saved.">](images/guide-center.png)
 
-1. Under `View`, select the graphs to display. Under `Edit`, select only the axes you want to change.
-2. Start with `Linear`. With `Range` at 90°, a 90° tilt gives full stick output. Lower `Range` for a tighter turn with less tilt.
-
-[<img src="images/guide-curves.png" width="600" alt="All four stick axes selected for both View and Edit, with Linear response and a 90° range.">](images/guide-curves.png)
-
 ### Game layouts and templates
 
-1. Open the profile name in the top row. `Game layouts` save automatically. In `LIBRARY`, check the destination under `Clone settings` before using `Clone` to copy settings into the active layout.
+Open the profile name in the top row. **Game layouts** save automatically. In **LIBRARY**, check the destination under `Clone settings` before pressing `Clone`. Use `+ New template` to save a named copy or `Overwrite` (with `Before` / `After` diff) to update an existing template.
 
 [<img src="images/guide-library.png" width="680" alt="Rally Practice marked Active and named as the clone destination, beside the three base templates.">](images/guide-library.png)
 
-- **Create a copy:** Choose `+ New template`, enter a unique name and press `Save template`. Existing templates keep their settings.
-- **Update a template:** Choose `Overwrite` on its row. Compare `Before` and `After` before confirming `Overwrite`. The example would change the LX range in `Track Steering` from 90° to 75°.
-- **Try settings:** Edits made while previewing a template go to `Last used`. The named template stays unchanged until you overwrite it. Deleting the selected entry also returns you to `Last used`.
-
-[<img src="images/guide-template.png" width="500" alt="Separate dialogs: save a new Rally Practice 75 template, or review the LX range change before overwriting Track Steering.">](images/guide-template.png)
-
 ## If the game does not respond
 
-Check detection first. In the top example, `Left controller lost` and `Not Detected` mean there is no input angle; the pad is centered. Below, `LX, LY: Live tilt` and `Active` show a detected hand: compare the +35° roll input with the +45% LX output.
+Check detection first. In the top example, `Left controller lost` and `Not Detected` mean there is no input angle. Below, `LX, LY: Live tilt` and `Active` show a live hand.
 
 [<img src="images/guide-status.png" width="400" alt="Two demo states: missing left controller with centered pad above; active left hand with the pad displaced right below.">](images/guide-status.png)
 
-1. **No graph movement:** check `GYRO ON`, the hand, highlighted assignment, `View` and the activation button. If `Fixed: Set first` appears, calibrate. Check `STATUS` and wake the controller if missing.
-2. **Graph moves, game does not:** close the dashboard. With `GYRO OFF`, test the same axis on the physical stick. If that fails too, correct the game's bindings or Steam layout first. If it works, recheck the FGS output mode and assigned stick, then enable gyro again.
-3. **Wrong center or direction:** release and re-engage in a neutral pose, or repeat fixed calibration. Check `Invert Axis`. If reporting a problem, include the game, local/streamed mode, hand, axis, activation, `STATUS`, and whether the graph and physical stick each worked.
+1. **No graph movement:** check `GYRO ON`, the hand's assigned axis (`Roll`/`Pitch`/`Yaw`), `View`, and activation button. If `Fixed: Set first` appears, calibrate. Check `STATUS` and wake the controller if missing.
+2. **Graph moves, game does not:** close the dashboard. For stick axes, test the physical stick with `GYRO OFF` first. For `JOY` axes in `PC Streaming`, confirm `PC Bridge: Online` in FGS and `DI[0] OK` in `Frame-PC-Bridge.exe` (`Verify All`), and check that both devices are on the same Private LAN.
+3. **Wrong center or direction:** release and re-engage in a neutral pose (or recalibrate `Fixed`), and toggle **Invert** above the axis selector.
+4. **Diagnostics:** `v1.1.0` logs lightweight steering state transitions (`steer_acquired`, `steer_dropped`, `steer_dt_hitch`, `steer_suspended`, `steer_resumed`) in `journalctl --user -b -u framegyrosteer.service` when troubleshooting dropouts.
 
 ## Tuning by feel: examples from saved profiles
 
-**The car ignores small steering inputs.** Watch LX on the graph, close the overlay and repeat the same movement in the game. If the graph responds immediately but you have to tilt much farther before the car turns, start with `Linear` and raise `Anti-deadzone` a little at a time. Stop when a small correction keeps you on line. If the steering jumps as soon as you move, back it off. `Deadzone`, measured in degrees, does the opposite: it ignores small movements of your wrist.
+If the graph responds immediately but the car ignores small turns, start with `Linear` and raise `Anti-deadzone` gradually until small corrections keep you on line. `Deadzone` (in degrees) does the opposite and ignores small wrist jitter near center.
 
 | Saved LX settings | What they do |
 |---|---|
-| [GRIP: Combat Racing](images/grip.png): `Wide`, **32.4%** anti-deadzone | It took a strong initial stick signal to get the car turning. The 32.4% is the compensation in the profile, not a measurement of the game's internal deadzone. |
-| Colin McRae Rally 2.0, standalone Quest port: `Linear`, **13.5%** | After that initial compensation, steering increases evenly as you tilt. The saved curve is a straight line. |
-| [Mafia VR](images/mafia.png): `Wide`, **10%**, range **±107°** | Either hand can steer the same LX. Custom curve points bring the steering in earlier while leaving plenty of wrist travel for a sweeping turn. |
-| EVERSPACE 2, `es2` template: `Relaxed`, **0%** | A softer center helps with small course corrections: halfway through the tilt range, the stick is only about 30% across. I found two or three axes split between both hands comfortable in flight. |
+| [GRIP: Combat Racing](images/grip.png): `Wide`, **32.4%** anti-deadzone | Strong initial signal to overcome the game's internal stick deadzone. |
+| Colin McRae Rally 2.0, standalone Quest port: `Linear`, **13.5%** | Even linear response right past the initial deadzone step. |
+| [Mafia VR](images/mafia.png): `Wide`, **10%**, range **±107°** | Either hand steers shared `LX` with extra wrist travel for wide turns. |
+| EVERSPACE 2, `es2` template: `Relaxed`, **0%** | Soft center for fine aim; half wrist range outputs about 30% deflection. |
 
-**Which curve should I try?** If the game responds as soon as you move, try `Linear` at 0% anti-deadzone. If you keep weaving on a straight or overshooting a target, `Relaxed` gives you more wrist travel for small corrections. If a quick maneuver takes too much tilt, try `Aggressive`: the stick moves farther near center. Try it without a large anti-deadzone first.
-
-In [Gran Turismo 3](images/gt3.png), one hand steers LX in `Standalone Frame Controller` mode. Here's the other end of the scale: my Aircar profile drives four axes in `Standalone Gamepad` mode.
-
-### Other tested cases and limits
-
-These are games I've driven, flown or checked on development installations. They were not retested with this first-install package.
+### Tested games and known limits
 
 | Game runs on | Game | Tested input |
 |---|---|---|
 | Frame | BeamNG.drive (flat); GRIP (PCVR build) | Gamepad steering |
-| Frame | Colin McRae Rally 2.0 (Quest VR port) | Steering in Android/OpenXR |
-| Frame | Mafia 1 with the ALXGtech VR mod | Steering in the OpenXR PCVR build |
-| Frame | ARK-ADE | Stick input in the OpenVR PCVR build |
+| Frame | Colin McRae Rally 2.0 (Quest VR port); Descent 1 & 2 VR | Android/OpenXR & Non-Steam Force On |
+| Frame | Mafia 1 with ALXGtech VR mod; ARK-ADE | Standalone OpenXR / OpenVR |
 | Frame | Aircar | Two-stick flight |
-| PC stream | Assetto Corsa VR; BeamNG.drive (flat and VR) | Steering in each mode |
-| PC stream | EVERSPACE 2 | Flight |
+| PC stream | Assetto Corsa VR; BeamNG.drive (flat and VR); EVERSPACE 2 | VRLink sticks |
+| Frame & PC | Virtual Joy driver & transport | Linux `/dev/uinput` evdev (`FGS Virtual Stick`) & Windows `vJoy` LAN bridge (`Frame-PC-Bridge.exe`) |
 
-Standalone ARM/OpenVR bindings in Half-Life: Alyx remain unconfirmed. Virtual HOTAS/HOSAS, a position-tracked cockpit and other headsets are outside tested support.
+**Known limits:** Standalone ARM/OpenVR `Walk` binding in Half-Life: Alyx remains unconfirmed; games that read only digital D-pad by default (such as Super Hexagon) need a Steam Input remap; full 3D position-tracked virtual cockpits are outside FGS scope.
 
 [Early steering demo (older panel)](https://www.youtube.com/watch?v=TSsdyM_nV_k) · [Devlog: four stick axes](https://t.me/ganjjgames/4/6554) · [YouTube EN](https://www.youtube.com/@GanJJGames) · [YouTube RU](https://www.youtube.com/@AlexGoncharovYT) · [ALXGtech](https://github.com/ALXGtech/)

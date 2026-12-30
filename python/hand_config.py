@@ -36,7 +36,11 @@ def validate_v5(config):
     if type(config['schema_version']) is not int or config['schema_version'] != 5:
         raise ValueError('Expected schema version 5')
     fields(config['routes'], _HANDS, 'routes')
-    fields(config['axes'], multi.MOTION_AXES, 'axes')
+    if not isinstance(config['axes'], dict):
+        raise ValueError('Unexpected fields: axes')
+    axis_keys = set(config['axes'])
+    if not set(multi.MOTION_AXES).issubset(axis_keys) or not axis_keys.issubset(set(multi.ALL_AXES)):
+        raise ValueError('Unexpected fields: axes')
 
     # Reuse v4 checks for metadata, modes and tuning. Route membership is a v5
     # property; the validation-only v4 view does not activate either Z output.
@@ -44,17 +48,30 @@ def validate_v5(config):
     for hand, route in config['routes'].items():
         fields(route, ('axes', 'activation', 'grip_mode', 'neutral_mode'), hand)
         fields(route['axes'], 'XYZ', hand + '.axes')
+        seen_joy = set()
         for component, output in route['axes'].items():
-            if output not in (None, 'Left_' + component, 'Right_' + component):
-                raise ValueError(f'Invalid {hand}.{component} destination: {output!r}')
+            if output in (None, 'Left_' + component, 'Right_' + component):
+                continue
+            if output in multi.JOY_AXES:
+                if output in seen_joy:
+                    raise ValueError(f'Duplicate {hand} Virtual Joy destination: {output!r}')
+                if output not in config['axes']:
+                    raise ValueError(f'Missing tuning for Virtual Joy axis: {output!r}')
+                seen_joy.add(output)
+                continue
+            raise ValueError(f'Invalid {hand}.{component} destination: {output!r}')
         sticks[hand.title()] = dict(source=hand, activation=route['activation'],
                                     grip_mode=route['grip_mode'], neutral_mode=route['neutral_mode'])
-    axes = {}
+    motion_axes = {}
     for output, tuning in config['axes'].items():
         if not isinstance(tuning, dict) or 'enabled' in tuning:
             raise ValueError('Invalid v5 tuning: ' + output)
-        axes[output] = dict(tuning, enabled=False)
-    legacy = dict(config, schema_version=4, axes=axes, sticks=sticks)
+        entry = dict(tuning, enabled=False)
+        if output in multi.MOTION_AXES:
+            motion_axes[output] = entry
+        else:
+            multi.validate_axis_tuning(output, entry, 4)
+    legacy = dict(config, schema_version=4, axes=motion_axes, sticks=sticks)
     del legacy['routes']
     multi.validate(legacy)
     return config

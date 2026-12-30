@@ -1,8 +1,36 @@
 #pragma once
 #include "stream_hand_inputs.h"
+#include <array>
 #include <cstdint>
+#include <cstdlib>
 
 namespace fgs {
+inline vr::DriverPose_t disconnected_pose() {
+    vr::DriverPose_t p{};
+    p.result = vr::TrackingResult_Uninitialized;
+    p.qRotation.w = p.qWorldFromDriverRotation.w = p.qDriverFromHeadRotation.w = 1.;
+    return p;
+}
+
+struct PendingPose {
+    vr::TrackedDeviceIndex_t index;
+    vr::DriverPose_t pose;
+};
+
+struct PendingPoses {
+    std::array<PendingPose, 4> items{};
+    size_t count = 0;
+    void push(vr::TrackedDeviceIndex_t id, const vr::DriverPose_t& p) {
+        if (id == vr::k_unTrackedDeviceIndexInvalid) return;
+        if (count >= items.size()) std::abort();
+        items[count++] = {id, p};
+    }
+    template<class Backend> void flush(Backend& b) const {
+        for (size_t i = 0; i < count; ++i) b.pose(items[i].index, items[i].pose);
+    }
+    bool empty() const { return count == 0; }
+};
+
 struct HandFrame {
     uint64_t session, source_ms, permit_ms;
     vr::DriverPose_t pose;
@@ -33,17 +61,18 @@ template<class Backend, bool Left> class HandDevice : public vr::ITrackedDeviceS
     vr::TrackedDeviceIndex_t index=vr::k_unTrackedDeviceIndexInvalid;
     uint64_t epoch=0, revoked=0, last_source=0;
     vr::DriverPose_t pose{};
-    void withdraw() {
+    void withdraw(PendingPoses* out = nullptr) {
         if (epoch>revoked) revoked=epoch;
-        disconnect();
+        disconnect(out);
     }
 public:
+    vr::TrackedDeviceIndex_t device_index() const { return index; }
     // A valid pair may omit a hand temporarily without revoking the shared lease.
-    void disconnect() {
+    void disconnect(PendingPoses* out = nullptr) {
         if (pose.deviceIsConnected) {
-            pose={}; pose.result=vr::TrackingResult_Uninitialized;
-            pose.qRotation.w=pose.qWorldFromDriverRotation.w=pose.qDriverFromHeadRotation.w=1.;
-            backend.pose(index,pose);
+            pose = disconnected_pose();
+            if (out) out->push(index, pose);
+            else backend.pose(index, pose);
         }
     }
     explicit HandDevice(Backend& b):backend(b) {}
@@ -59,27 +88,33 @@ public:
         index=id;
         return vr::VRInitError_None;
     }
-    void Deactivate() override { withdraw(); index=vr::k_unTrackedDeviceIndexInvalid; }
-    void EnterStandby() override { withdraw(); }
+    void deactivate(PendingPoses* out) { withdraw(out); index=vr::k_unTrackedDeviceIndexInvalid; }
+    void enter_standby(PendingPoses* out) { withdraw(out); }
+    void Deactivate() override { deactivate(nullptr); }
+    void EnterStandby() override { enter_standby(nullptr); }
     void* GetComponent(const char*) override { return nullptr; }
     void DebugRequest(const char*,char* dest,uint32_t size) override { if(dest && size) *dest=0; }
     vr::DriverPose_t GetPose() override { return pose; }
 
+    // IVRDriverInput::Update* is one-way IPC and never re-enters Provider callbacks.
     void neutralize_inputs() { controls.neutralize(backend.input()); }
 
-    bool tick(uint64_t now, uint64_t verified_session, const HandFrame* f, bool pair=false) {
+    bool tick(uint64_t now, uint64_t verified_session, const HandFrame* f, bool pair=false, PendingPoses* out=nullptr) {
         if(index==vr::k_unTrackedDeviceIndexInvalid) return false;
         auto fresh=[now](uint64_t t){return t>0 && t<=now && now-t<120;};
         if(!f || !verified_session || verified_session!=f->session || f->session<=revoked ||
            f->session<epoch || !fresh(f->source_ms) || !fresh(f->permit_ms) || !valid_pose(f->pose) ||
-           (f->session==epoch && f->source_ms<last_source)) {withdraw(); return false;}
-        if(epoch && epoch!=f->session) withdraw();
+           (f->session==epoch && f->source_ms<last_source)) {withdraw(out); return false;}
+        if(epoch && epoch!=f->session) withdraw(out);
         epoch=f->session; last_source=f->source_ms;
         if(!controls.publish(backend.input(),f->controls,f->rx_contribution,pair)) {
-            if (!pair) withdraw(); // The pair owner clears both roles before withdrawing them.
+            if (!pair) withdraw(out); // The pair owner clears both roles before withdrawing them.
             return false;
         }
-        pose=f->pose; backend.pose(index,pose); return true;
+        pose=f->pose;
+        if (out) out->push(index, pose);
+        else backend.pose(index, pose);
+        return true;
     }
 };
 

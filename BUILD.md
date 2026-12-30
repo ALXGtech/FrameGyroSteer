@@ -1,6 +1,6 @@
 # Building FrameGyroSteer
 
-`SHA256SUMS` is the exact file allowlist and SHA-256 inventory except for itself. `python/` contains the 39 staged modules, including the trimmed helpers and starter templates. No Python compilation is required. The two quick starts describe an existing installation.
+`SHA256SUMS` is the exact file allowlist and SHA-256 inventory except for itself. `python/` contains the 41 staged modules (including `fgs_pc_bridge.py`, `virtual_joy.py`, the trimmed helpers, and starter templates). No Python compilation is required. The two quick starts describe an existing installation.
 
 ## Offline native build (Windows x64)
 
@@ -12,6 +12,16 @@ python -B build_native.py ARM_ROOT NDK_ROOT OPENXR_SDK/include VALVE_INCLUDE bui
 
 Repeat with a new `build-2`; compare the four printed SHA-256 values by filename. `openxr_layer.c` builds both `libfgs_openxr_host.so` (GNU/Linux) and `libfgs_openxr.so` (Android API 29); `openvr_proxy.cpp` builds `vrclient.so`; `stream_hand_provider.cpp` builds `driver_fgsstream.so`. Use the adjacent driver manifest when preparing a separate runtime package. These production targets use only the disabled macros from `openvr_log.h`; the optional diagnostic implementation and Windows-only lease header are omitted. Nothing is installed or loaded by the recipe.
 
+## Windows PC Bridge build (`Frame-PC-Bridge.exe`)
+
+`pc-bridge/` contains the 10 C# source files for the optional Windows `vJoy` companion executable (`Frame-PC-Bridge.exe`). On Windows 10/11 with .NET Framework 4.x (`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`), build and self-test the x64 binary directly from the extracted source archive:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File pc-bridge/build.ps1
+```
+
+This compiles `pc-bridge/dist/Frame-PC-Bridge.exe` (`/platform:x64`, zero external build tools) and runs `--self-test` (41 checks).
+
 ## Package contents
 
-See [component notices](THIRD_PARTY_NOTICES.md) and [release notes](RELEASE-NOTES.md). SDKs and binaries are separate.
+See [component notices](THIRD_PARTY_NOTICES.md), [PC Bridge notices](pc-bridge/THIRD_PARTY_NOTICES-PC-Bridge.md), and [release notes](RELEASE-NOTES.md). SDKs and binaries are separate.

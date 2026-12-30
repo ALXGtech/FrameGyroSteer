@@ -12,7 +12,7 @@ t=$(mktemp -d)
 trap 'rm -rf -- "$t"' EXIT
 trap 'exit 1' HUP INT TERM
 cp -- "$kit" "$t/maintenance.zip"
-(cd "$t" && echo '799fe16572c2d9b3388b7cbd065175cfa3fa73b7c1c7160e7ebb5622377edb84  maintenance.zip' | sha256sum -c - && unzip -q maintenance.zip)
+(cd "$t" && echo '9bb99b6e878fc8daf6e71b2fab0ee133cb5690e1577ef4b7b541c0e1b318253b  maintenance.zip' | sha256sum -c - && unzip -q maintenance.zip)
 unset LD_PRELOAD LD_LIBRARY_PATH PYTHONPATH PYTHONHOME
 exec_cmd=/usr/bin/python3.14
 "$exec_cmd" -I -B -S "$t/boot_request.py" "$1"

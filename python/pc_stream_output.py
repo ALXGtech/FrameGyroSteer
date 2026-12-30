@@ -120,6 +120,9 @@ def matrix(p):
 
 
 class Status:
+    ACTIVE_INTERVAL_MS = 33
+    IDLE_INTERVAL_MS = 200
+
     def __init__(self, path, owner):
         self.path, self.owner, self.last, self.key = path, owner, 0, None
 
@@ -137,7 +140,8 @@ class Status:
         self.key,self.last=(state,reason),now
 
     def due(self, now, state, reason=''):
-        return self.key != (state, reason) or now-self.last >= 200
+        interval = self.ACTIVE_INTERVAL_MS if state == 'Tilt active' else self.IDLE_INTERVAL_MS
+        return self.key != (state, reason) or now - self.last >= interval
 
 
 class Journal:

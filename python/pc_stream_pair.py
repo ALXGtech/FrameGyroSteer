@@ -10,8 +10,8 @@ import struct
 import time
 
 from core import number, quaternion
-from multi import migrate, relative_rotation
-from pc_stream_mix import LEFT_PATHS, RIGHT_PATHS, destinations, compose_pair
+from multi import JOY_AXES, joy_output_sample, migrate, relative_rotation, short_axis
+from pc_stream_mix import LEFT_PATHS, RIGHT_PATHS, destinations, joy_destinations, compose_pair
 from pc_stream_output import Permit, RoleFault, check_times, epoch_failure, matrix, source_profile
 from pc_stream_role import Stable, best_pair, role_reason
 from stream_hand_trial import (LEASE_MS, MS, PERMIT, TILT_PATHS, InventoryStale, Mailbox, TrackingLost,
@@ -469,7 +469,16 @@ def observe_suspended(suspended, config, samples):
         old.suspended = False
 
 
-def run_epoch(source, box, status, enabled, config, read_config, anchor, suspended, journal=None, timeline=None):
+def _refresh_pc_bridge(pc_bridge, *, check_interval_s=0.5):
+    now_m = time.monotonic()
+    pc_bridge.maybe_reload_config(now_m, check_interval_s=check_interval_s)
+    online = pc_bridge.status_dict()['online']
+    pc_bridge.poll_status(now_m, interval_s=2.0 if online else 10.0)
+    return pc_bridge.status_dict()
+
+
+def run_epoch(source, box, status, enabled, config, read_config, anchor, suspended, journal=None, timeline=None,
+              pc_bridge=None):
     session = time.monotonic_ns()
     mask, required = layout(config)
     hand_routes = config['schema_version'] == 5
@@ -489,16 +498,20 @@ def run_epoch(source, box, status, enabled, config, read_config, anchor, suspend
     logged_at = 0
     last_owned = {}
     next_profile = session//MS + 500
+    owned_bridge = False
     try:
         while enabled():
-            if read_config is not None and time.monotonic_ns()//MS >= next_profile:
-                new = read_config()
-                if (new is None or not use_pair(new) or layout(new) != (mask, required) or
-                        new['schema_version'] != config['schema_version']):
-                    return new  # Drop the whole lease before changing membership.
-                if hand_routes and new != config:
-                    engine.clear()
-                config = new
+            if time.monotonic_ns()//MS >= next_profile:
+                if read_config is not None:
+                    new = read_config()
+                    if (new is None or not use_pair(new) or layout(new) != (mask, required) or
+                            new['schema_version'] != config['schema_version']):
+                        return new  # Drop the whole lease before changing membership.
+                    if hand_routes and new != config:
+                        engine.clear()
+                    config = new
+                if pc_bridge is not None:
+                    pc_bridge.maybe_reload_config(time.monotonic(), check_interval_s=0.0)
                 next_profile = time.monotonic_ns()//MS + 500
             stamp = time.monotonic_ns()//MS
             try:
@@ -536,9 +549,27 @@ def run_epoch(source, box, status, enabled, config, read_config, anchor, suspend
                 # Stock controls come from pinned physical devices. Only the
                 # gyro contribution depends on its logical destination(s).
                 for axis, row in output.items():
+                    if axis in JOY_AXES:
+                        continue
                     stick, channel = axis.split('_')
                     if channel == 'Z' or stick.lower() in roles.blocked:
                         output[axis] = dict(row, active=False, output=None, reason='Waiting for controller role')
+            # Non-blocking Virtual Joy UDP stream alongside VRLink (never interrupts compose_pair).
+            joy_cfg = joy_destinations(config)
+            if joy_cfg:
+                if pc_bridge is None:
+                    from fgs_pc_bridge import FgsPcBridgeClient
+                    pc_bridge = FgsPcBridgeClient()
+                    owned_bridge = True
+                now_m = time.monotonic()
+                if ready:
+                    pc_bridge.send_axes(joy_output_sample(output), active=True, now=now_m)
+                else:
+                    pc_bridge.disarm()
+                    online = pc_bridge.status_dict()['online']
+                    pc_bridge.poll_status(now_m, interval_s=2.0 if online else 10.0)
+            elif pc_bridge is not None:
+                pc_bridge.disarm()
             data = compose_pair(session, stamp, mask, stock, output)
             require(len(data) == PAIR_SIZE and HEADER.unpack_from(data) == (b'FGD3', 3, session, stamp, mask, 0),
                     'Invalid FGD3 pair envelope')
@@ -581,8 +612,10 @@ def run_epoch(source, box, status, enabled, config, read_config, anchor, suspend
                         facts = engine.hand_snapshot()
                         for key in ('eligible', 'needs_calibration'):
                             facts[key] = sorted(facts[key])
-                        facts['live_axes'] = [k[0]+k[-1] for k,row in output.items() if row['active']]
+                        facts['live_axes'] = [short_axis(k) for k,row in output.items() if row['active']]
                         fields.update(config=config, dashboard_status=facts)
+                    if pc_bridge is not None and joy_cfg:
+                        fields['pc_bridge'] = pc_bridge.status_dict()
                     status.write(label,epoch=session,frames=frames,mask=mask,
                                  roles={side: serial for side,(_,serial) in observed.items()},
                                  inputs=inputs,calculated=output,role_readback=readback,role_wait=roles.blocked,**fields)
@@ -610,6 +643,11 @@ def run_epoch(source, box, status, enabled, config, read_config, anchor, suspend
             raise
         raise failure from error
     finally:
+        if pc_bridge is not None:
+            if owned_bridge:
+                pc_bridge.close()
+            else:
+                pc_bridge.disarm()
         try:
             permit.close()
         except OSError as error:
@@ -637,53 +675,71 @@ def _run_pair(config, status, enabled, runtime, journal, connection):
     anchor, failures, suspended = {}, deque(), {}
     timeline = HandTimeline(journal) if journal and journal.categories & {'lifecycle','input'} else None
     recovering = False
-    while enabled():
-        try:
-            if current is None:
-                current = read_config() if read_config else migrate(config)
-            if current is None or not use_pair(current):
-                return RESELECT
-            if src is None:
-                src = connection.enter_context(open_source(saved=source_profile(current), live_origin=True))
-            with pair_mailbox(runtime) as box:
-                current = run_epoch(src, box, status, enabled, current, read_config,anchor,suspended,journal,timeline)
-                suspended.clear()  # OFF or an intentional layout/profile transition.
-            connection.close()
-            src = None
-        except PairInterrupted as error:
-            if not isinstance(error, RenewEpoch):
+    pc_bridge = None
+    try:
+        while enabled():
+            try:
+                if current is None:
+                    current = read_config() if read_config else migrate(config)
+                if current is None or not use_pair(current):
+                    return RESELECT
+                if joy_destinations(current):
+                    if pc_bridge is None:
+                        from fgs_pc_bridge import FgsPcBridgeClient
+                        pc_bridge = FgsPcBridgeClient()
+                    _refresh_pc_bridge(pc_bridge)
+                elif pc_bridge is not None:
+                    pc_bridge.close()
+                    pc_bridge = None
+                if src is None:
+                    src = connection.enter_context(open_source(saved=source_profile(current), live_origin=True))
+                with pair_mailbox(runtime) as box:
+                    current = run_epoch(src, box, status, enabled, current, read_config, anchor, suspended,
+                                        journal, timeline, pc_bridge=pc_bridge)
+                    suspended.clear()  # OFF or an intentional layout/profile transition.
                 connection.close()
                 src = None
-            if enabled():
-                reason = str(error)
-                retry_at = 0
-                if error.frames:
-                    now = time.monotonic_ns()//MS
-                    while failures and now-failures[0] >= RECOVERY_WINDOW_MS:
-                        failures.popleft()
-                    if len(failures) >= RECOVERY_LIMIT:
-                        retry_at = failures[0]+RECOVERY_WINDOW_MS
-                        reason = f'Pausing retries after repeated interruptions: {reason}'
-                        failures.popleft()
-                    failures.append(now)
-                    recovering = True
-                    if journal: journal.failed('pair_recovering','pair',reason,frames=error.frames,**error.details)
-                status.write('Recovering' if recovering else 'Waiting', reason)
-                current = None
-                time.sleep(.10)
-                while enabled() and time.monotonic_ns()//MS < retry_at:
+            except PairInterrupted as error:
+                if not isinstance(error, RenewEpoch):
+                    connection.close()
+                    src = None
+                if enabled():
+                    reason = str(error)
+                    retry_at = 0
+                    if error.frames:
+                        now = time.monotonic_ns()//MS
+                        while failures and now-failures[0] >= RECOVERY_WINDOW_MS:
+                            failures.popleft()
+                        if len(failures) >= RECOVERY_LIMIT:
+                            retry_at = failures[0]+RECOVERY_WINDOW_MS
+                            reason = f'Pausing retries after repeated interruptions: {reason}'
+                            failures.popleft()
+                        failures.append(now)
+                        recovering = True
+                        if journal: journal.failed('pair_recovering','pair',reason,frames=error.frames,**error.details)
+                    extra = ({'pc_bridge': _refresh_pc_bridge(pc_bridge)}
+                             if (pc_bridge is not None and current is not None and joy_destinations(current)) else {})
+                    status.write('Recovering' if recovering else 'Waiting', reason, **extra)
+                    current = None
                     time.sleep(.10)
-        except RoleFault as error:
-            if enabled():
-                if journal: journal.failed('pair_fault','pair',str(error))
-                status.write('Fault', str(error))
-                return 1
-        except (OSError, RuntimeError, ValueError, KeyError) as error:
-            connection.close()
-            src = None
-            if enabled():
-                status.write('Recovering' if recovering else 'Waiting', str(error) or type(error).__name__)
-                current = None
-                time.sleep(.25)
+                    while enabled() and time.monotonic_ns()//MS < retry_at:
+                        time.sleep(.10)
+            except RoleFault as error:
+                if enabled():
+                    if journal: journal.failed('pair_fault','pair',str(error))
+                    status.write('Fault', str(error))
+                    return 1
+            except (OSError, RuntimeError, ValueError, KeyError) as error:
+                connection.close()
+                src = None
+                if enabled():
+                    extra = ({'pc_bridge': _refresh_pc_bridge(pc_bridge)}
+                             if (pc_bridge is not None and current is not None and joy_destinations(current)) else {})
+                    status.write('Recovering' if recovering else 'Waiting', str(error) or type(error).__name__, **extra)
+                    current = None
+                    time.sleep(.25)
+    finally:
+        if pc_bridge is not None:
+            pc_bridge.close()
     status.write('OFF')
     return 0

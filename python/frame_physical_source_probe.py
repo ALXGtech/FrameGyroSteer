@@ -35,13 +35,18 @@ def decode(batch, entry, buffer):
     return data
 
 
-def read_components(api, root, names):
+def read_components(api, root, names, cache=None):
     buffers = [C.create_string_buffer(128) for _ in names]
     entries = (PathRead * len(names))()
     for i, (name, buf) in enumerate(zip(names, buffers)):
-        handle = C.c_uint64()
-        if api.lookup(C.byref(handle), name.encode('ascii')) or not handle.value:
-            raise RuntimeError('Path lookup failed: ' + name)
-        entries[i] = PathRead(handle.value, C.addressof(buf), len(buf), 0, 0, -1, None)
+        handle_val = cache.get(name) if cache is not None else None
+        if not handle_val:
+            handle = C.c_uint64()
+            if api.lookup(C.byref(handle), name.encode('ascii')) or not handle.value:
+                raise RuntimeError('Path lookup failed: ' + name)
+            handle_val = handle.value
+            if cache is not None:
+                cache[name] = handle_val
+        entries[i] = PathRead(handle_val, C.addressof(buf), len(buf), 0, 0, -1, None)
     batch = api.read(root, entries, len(names))
     return [decode(batch, e, b) for e, b in zip(entries, buffers)]

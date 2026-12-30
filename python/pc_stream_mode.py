@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+import threading
 import time
 
 from multi import migrate, validate
@@ -113,6 +114,16 @@ class PcService:
         self.marker.unlink(missing_ok=True)
         self.request.unlink(missing_ok=True)
         self.set_preview(None)
+        self._lock = threading.Lock()
+        self._closed = False
+        self._poll_inflight = False
+        self._poll_thread = None
+        self._poll_gen = 0
+        self._poll_error = None
+        self._poll_failed = False
+        self._last_poll_reason = ''
+        self._status_sig = None
+        self._status_row = {}
         self.next_poll = 0.
         self.state = 'inactive'
 
@@ -136,9 +147,23 @@ class PcService:
     def path(self):
         return self.profiles.path if self.library is None else self.library.pc_path
 
+    def reset_poll(self):
+        with self._lock:
+            self.next_poll = 0.
+
     def unselect(self):
         self.marker.unlink(missing_ok=True)
         self.set_preview(None)
+        with self._lock:
+            self._status_sig = None
+            self._status_row = {}
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            thread = self._poll_thread
+        if thread is not None and thread.is_alive():
+            thread.join(0.2)
 
     def requested(self):
         try:
@@ -150,26 +175,124 @@ class PcService:
 
     def start(self):
         subprocess.run(['systemctl','--user','start',self.unit],check=True,timeout=4)
-        self.next_poll = 0.
+        with self._lock:
+            self._poll_gen += 1
+            self.state = 'active'
+            self._poll_error = None
+            self._poll_failed = False
+            self._last_poll_reason = ''
+            self.next_poll = 0.
 
     def stop(self):
         subprocess.run(['systemctl','--user','stop',self.unit],check=True,timeout=4)
-        self.state = 'inactive'
-        self.next_poll = 0.
+        with self._lock:
+            self._poll_gen += 1
+            self.state = 'inactive'
+            self._poll_error = None
+            self._poll_failed = False
+            self._last_poll_reason = ''
+            self.next_poll = time.monotonic() + .5
+            self._status_sig = None
+            self._status_row = {}
         self.set_preview(None)
 
-    def snapshot(self):
-        now=time.monotonic()
-        if now>=self.next_poll:
-            self.next_poll=now+.5
-            self.state=subprocess.run(['systemctl','--user','show',self.unit,'-p','ActiveState','--value'],
-                                      capture_output=True,text=True,timeout=1,check=True).stdout.strip()
+    def _poll_worker(self, gen):
         try:
-            row=json.loads((self.dir/'status.json').read_text())
-        except (OSError,ValueError):
-            row={}
-        fresh=row.get('owner')==self.owner and 0<=now*1000-row.get('stamp_ms',-1000)<1000
-        if self.state=='failed':
-            return False, dict(state='Fault',reason=row.get('reason') if fresh else 'See PC Streaming service log')
-        active=self.state in ('active','activating')
+            out = subprocess.run(['systemctl','--user','show',self.unit,'-p','ActiveState','--value'],
+                                 capture_output=True,text=True,timeout=1,check=True).stdout.strip()
+        except (OSError, subprocess.SubprocessError) as error:
+            with self._lock:
+                if gen == self._poll_gen:
+                    self._poll_error = error
+                    self._poll_failed = True
+                    self._last_poll_reason = 'PC status unavailable: ' + (str(error) or type(error).__name__)
+        except Exception as error:
+            wrapped = RuntimeError(str(error) or type(error).__name__)
+            with self._lock:
+                if gen == self._poll_gen:
+                    self._poll_error = wrapped
+                    self._poll_failed = True
+                    self._last_poll_reason = 'PC status unavailable: ' + str(wrapped)
+        else:
+            with self._lock:
+                if gen == self._poll_gen:
+                    self.state = out
+                    self._poll_error = None
+                    self._poll_failed = False
+                    self._last_poll_reason = ''
+        finally:
+            with self._lock:
+                self._poll_inflight = False
+                self._poll_thread = None
+
+    def _read_status_cached(self):
+        status_path = self.dir / 'status.json'
+        try:
+            st = status_path.stat()
+            sig = (st.st_mtime_ns, st.st_ino, st.st_size)
+        except OSError:
+            with self._lock:
+                self._status_sig = None
+                self._status_row = {}
+            return {}
+        with self._lock:
+            if sig == self._status_sig:
+                return dict(self._status_row)
+        try:
+            parsed = json.loads(status_path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            with self._lock:
+                self._status_sig = None
+                self._status_row = {}
+            return {}
+        if not isinstance(parsed, dict):
+            with self._lock:
+                self._status_sig = None
+                self._status_row = {}
+            return {}
+        with self._lock:
+            self._status_sig = sig
+            self._status_row = parsed
+        return dict(parsed)
+
+    def snapshot(self):
+        now = time.monotonic()
+        to_start = None
+        with self._lock:
+            if self._poll_error is not None:
+                err = self._poll_error
+                self._poll_error = None
+                raise err
+            if not self._closed and now >= self.next_poll and not self._poll_inflight:
+                self.next_poll = now + .5
+                self._poll_inflight = True
+                to_start = threading.Thread(target=self._poll_worker, args=(self._poll_gen,),
+                                            name='fgs-pc-poll', daemon=True)
+                self._poll_thread = to_start
+            state = self.state
+            poll_failed = self._poll_failed
+            poll_reason = self._last_poll_reason
+        if to_start is not None:
+            try:
+                to_start.start()
+            except Exception as error:
+                wrapped = (error if isinstance(error, (OSError, subprocess.SubprocessError))
+                           else RuntimeError(str(error) or type(error).__name__))
+                with self._lock:
+                    self._poll_inflight = False
+                    self._poll_thread = None
+                    self._poll_failed = True
+                    self._last_poll_reason = 'PC status unavailable: ' + (str(wrapped) or type(wrapped).__name__)
+                raise wrapped
+        if poll_failed:
+            return False, dict(state='Fault', reason=poll_reason or 'PC status unavailable')
+        row = self._read_status_cached()
+        sample_now = time.monotonic()
+        stamp = row.get('stamp_ms', -1000)
+        fresh = (row.get('owner') == self.owner
+                 and not isinstance(stamp, bool) and isinstance(stamp, (int, float))
+                 and 0 <= sample_now * 1000 - stamp < 1000)
+        if state == 'failed':
+            return False, dict(state='Fault', reason=row.get('reason') if fresh else 'See PC Streaming service log')
+        active = state in ('active', 'activating')
         return active, (row if active and fresh else dict(state='Waiting' if active else 'OFF'))

@@ -10,7 +10,7 @@ NATIVE = 'fgs-native-release.zip'
 NOTICES = 'fgs-native-release-notices.zip'
 DEPS = 'fgs-arm-deps-system314.tar.gz'
 MEMBERS = 'members.json'
-PINS = {NATIVE: '069b724278f516d1aa01105f7372e1533de886253de79d446bbc385e21a98cb1',
+PINS = {NATIVE: 'f97bcf5e413109e117f8ce350ca8ab242500464ad086daa5ee12abbed1f13019',
         NOTICES: 'fe60cdacf0f0c034e867831c4301a8b6d05823bbf513451cf80e4a1346a8b584',
         DEPS: '7341e260ac3493259f15d359408dcb192bd1a26808d319448380a08119c2eb17',
         MEMBERS: '04ffc3ffc428ff9994709e5f7e077d058961bcc44e40ef9ba78cce4b49e1e9e4'}

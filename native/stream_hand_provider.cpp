@@ -1,6 +1,7 @@
 // Linux OpenVR server driver. The publisher owns the files; this driver only reads.
 #include "stream_hand_device.h"
 #include <algorithm>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
@@ -199,25 +200,46 @@ struct OpenVR : fgs::ServerBackend {
 };
 
 template<class Host> class Provider final : public vr::IServerTrackedDeviceProvider {
-    // run serializes registration with Cleanup. state protects *all* hand
-    // accesses, including OpenVR callbacks during or after TrackedDeviceAdded.
+    // run serializes registration and RunFrame with Cleanup. state protects all
+    // internal hand fields, and is NEVER held across TrackedDeviceAdded,
+    // TrackedDevicePoseUpdated, or CleanupDriverContext to avoid re-entrant deadlocks.
     std::mutex run, state;
+    std::condition_variable flush_cv;
     Host host;
     std::optional<Ingress> ingress;
-    bool ready=false, standby=false;
-    uint64_t epoch=0, revoked=0, source=0, permit=0;
+    bool ready=false, standby=false, cleanup_waiting=false;
+    uint64_t epoch=0, revoked=0, source=0, permit=0, state_gen=0;
+    uint32_t active_flushes=0;
     Mode epoch_mode=Mode::trial;
     uint32_t hand_mask=0;
 
-    void revoke() {
+    void flush_with_lock(std::unique_lock<std::mutex>& lock, const fgs::PendingPoses& poses) {
+        if (poses.empty()) return;
+        ++active_flushes;
+        struct Guard {
+            std::unique_lock<std::mutex>& l;
+            uint32_t& count;
+            bool& waiting;
+            std::condition_variable& cv;
+            ~Guard() {
+                if (!l.owns_lock()) l.lock();
+                if (--count == 0 && waiting) cv.notify_all();
+            }
+        } guard{lock, active_flushes, cleanup_waiting, flush_cv};
+        lock.unlock();
+        poses.flush(host);
+    }
+
+    void revoke(fgs::PendingPoses* out) {
         revoked=std::max(revoked,epoch);
         epoch=0;
         hand_mask=0;
-        left.hand.EnterStandby();
-        right.hand.EnterStandby();
+        ++state_gen;
+        left.hand.enter_standby(out);
+        right.hand.enter_standby(out);
     }
-    void barrier() {
-        revoke();
+    void barrier(fgs::PendingPoses* out) {
+        revoke(out);
         const auto now=Host::clock_ns();
         revoked=std::max(revoked,now ? now : UINT64_MAX);
     }
@@ -225,7 +247,7 @@ template<class Host> class Provider final : public vr::IServerTrackedDeviceProvi
         return id && id<=now && (mode!=Mode::trial || now-id<trial_ns) && stamp && stamp>=id/ms &&
             stamp<=now/ms && now/ms-stamp<120;
     }
-    bool accept(uint64_t now,const Frame& f) {
+    bool accept(uint64_t now,const Frame& f,fgs::PendingPoses* out) {
         if (f.session<=revoked || !timely(now,f.session,f.source_ms,f.mode) || !timely(now,f.session,f.permit_ms,f.mode)) return false;
         if (epoch==f.session) {
             if (f.mode!=epoch_mode) return false;
@@ -233,7 +255,7 @@ template<class Host> class Provider final : public vr::IServerTrackedDeviceProvi
             if (f.source_ms<source || f.permit_ms<permit || f.source_ms-source>=120 || f.permit_ms-permit>=120) return false;
         } else if (epoch) {
             if (f.session<epoch) return false;
-            revoke();
+            revoke(out);
         }
         epoch=f.session; epoch_mode=f.mode; source=f.source_ms; permit=f.permit_ms; hand_mask=f.mask;
         return true;
@@ -251,35 +273,51 @@ template<class Host> class Provider final : public vr::IServerTrackedDeviceProvi
         bool offered=false,active=false;
         explicit Device(Provider& owner):p(owner),hand(owner.host) {}
         vr::EVRInitError Activate(uint32_t index) override {
-            std::lock_guard lock(p.state);
+            fgs::PendingPoses poses;
+            std::unique_lock lock(p.state);
             if (!p.ready || !offered || active) return vr::VRInitError_Driver_Failed;
             // Activation creates components only. It never consumes the frame
             // used for registration or grants a lease to this callback thread.
             auto e=hand.Activate(index);
             active=(e==vr::VRInitError_None);
-            if (!active && affects_lease()) p.revoke();
+            if (!active && affects_lease()) p.revoke(&poses);
+            p.flush_with_lock(lock, poses);
             return e;
         }
         void Deactivate() override {
-            std::lock_guard lock(p.state);
+            fgs::PendingPoses poses;
+            std::unique_lock lock(p.state);
             if (p.ready) {
-                if (affects_lease()) p.barrier();
-                hand.Deactivate(); active=false;
+                if (affects_lease()) p.barrier(&poses);
+                hand.deactivate(&poses); active=false;
+                ++p.state_gen;
+                p.flush_with_lock(lock, poses);
             }
         }
-        void EnterStandby() override { std::lock_guard lock(p.state); if (p.ready && affects_lease()) p.barrier(); }
+        void EnterStandby() override {
+            fgs::PendingPoses poses;
+            std::unique_lock lock(p.state);
+            if (p.ready && affects_lease()) {
+                p.barrier(&poses);
+                p.flush_with_lock(lock, poses);
+            }
+        }
         void* GetComponent(const char*) override { return nullptr; }
         void DebugRequest(const char*,char* out,uint32_t n) override { if (out && n) *out=0; }
         vr::DriverPose_t GetPose() override {
-            std::lock_guard lock(p.state);
+            std::unique_lock lock(p.state);
             auto now=Host::clock_ns();
             if (!timely(now,p.epoch,p.source,p.epoch_mode) || !timely(now,p.epoch,p.permit,p.epoch_mode)) {
-                if (p.epoch) p.revoke();
+                if (p.epoch) {
+                    fgs::PendingPoses poses;
+                    p.revoke(&poses);
+                    p.flush_with_lock(lock, poses);
+                }
                 return {};
             }
             return hand.GetPose();
         }
-        void reset() { hand.Deactivate(); active=offered=false; }
+        void reset(fgs::PendingPoses* out) { hand.deactivate(out); active=offered=false; }
     };
     Device<true> left{*this};
     Device<false> right{*this};
@@ -292,7 +330,12 @@ template<class Host> class Provider final : public vr::IServerTrackedDeviceProvi
         if constexpr (Left) added=Host::add_left(&d);
         else added=Host::add(&d);
         lock.lock();
-        if (!added) { d.offered=false; revoke(); }
+        if (!added) {
+            fgs::PendingPoses poses;
+            d.offered=false;
+            revoke(&poses);
+            flush_with_lock(lock, poses);
+        }
         return added && epoch;
     }
 public:
@@ -301,16 +344,36 @@ public:
         if (ready) return vr::VRInitError_Driver_Failed;
         auto e=Host::init(ctx);
         ready=e==vr::VRInitError_None;
-        if (ready) ingress.emplace();
+        if (ready) {
+            standby=false;
+            ingress.emplace();
+        }
         return e;
     }
     void Cleanup() override {
         std::lock_guard frame(run);
-        std::lock_guard lock(state);
-        if (!ready) return;
-        barrier(); left.reset(); right.reset();
-        ingress.reset();
-        ready=standby=false;
+        fgs::PendingPoses poses;
+        vr::TrackedDeviceIndex_t left_id = vr::k_unTrackedDeviceIndexInvalid;
+        vr::TrackedDeviceIndex_t right_id = vr::k_unTrackedDeviceIndexInvalid;
+        {
+            std::unique_lock lock(state);
+            if (!ready) return;
+            left_id = left.hand.device_index();
+            right_id = right.hand.device_index();
+            barrier(&poses); left.reset(&poses); right.reset(&poses);
+            ingress.reset();
+            ready=standby=false;
+            flush_with_lock(lock, poses);
+            cleanup_waiting=true;
+            flush_cv.wait(lock, [&]{ return active_flushes == 0; });
+            cleanup_waiting=false;
+        }
+        // Final defensive disconnect after all concurrent callback flushes drain,
+        // ensuring no out-of-order connected pose survives CleanupDriverContext().
+        fgs::PendingPoses final_disc;
+        final_disc.push(left_id, fgs::disconnected_pose());
+        final_disc.push(right_id, fgs::disconnected_pose());
+        final_disc.flush(host);
         Host::cleanup();
     }
     const char* const* GetInterfaceVersions() override { return vr::k_InterfaceVersions; }
@@ -319,37 +382,90 @@ public:
         std::unique_lock lock(state);
         if (!ready || standby) return;
         Frame f{};
-        if (!ingress->read(f)) { revoke(); return; }
+        fgs::PendingPoses pre_poses;
+        if (!ingress->read(f)) { revoke(&pre_poses); flush_with_lock(lock, pre_poses); return; }
         auto now=Host::clock_ns();
-        if (!accept(now,f)) { revoke(); return; }
+        if (!accept(now,f,&pre_poses)) { revoke(&pre_poses); flush_with_lock(lock, pre_poses); return; }
         const bool need_left=f.mask&left_bit, need_right=f.mask&right_bit;
-        if (!need_left) left.hand.disconnect();
-        if (!need_right) right.hand.disconnect();
+        if (!need_left) left.hand.disconnect(&pre_poses);
+        if (!need_right) right.hand.disconnect(&pre_poses);
         if ((need_left && !left.active) || (need_right && !right.active)) {
-            left.hand.disconnect(); right.hand.disconnect();
+            left.hand.disconnect(&pre_poses); right.hand.disconnect(&pre_poses);
+            const uint64_t gen=state_gen;
+            flush_with_lock(lock, pre_poses);
+            if (!ready || standby || epoch!=f.session || state_gen!=gen) return;
             if (need_left && !offer(left,lock)) return;
-            if (need_right) offer(right,lock);
+            if (need_right && ready && !standby && epoch==f.session) offer(right,lock);
             return; // Even synchronous Activate must wait for another verified pair.
         }
+        if (!pre_poses.empty()) {
+            const uint64_t gen=state_gen;
+            flush_with_lock(lock, pre_poses);
+            if (!ready || standby || epoch!=f.session || state_gen!=gen) return;
+        }
         const bool pair=f.mode==Mode::streaming_pair;
-        auto publish=[&](auto& d,fgs::HandFrame& h) {
-            h.session=f.session; h.source_ms=f.source_ms; h.permit_ms=f.permit_ms;
-            h.pose.poseTimeOffset=-double(now-f.source_ms*ms)/1e9;
-            return d.hand.tick(now/ms,epoch,&h,pair);
-        };
-        if ((need_left && !publish(left,f.left)) || (need_right && !publish(right,f.right))) {
+        auto abort_publish=[&](fgs::PendingPoses& err_poses) {
             if (pair) {
                 // Updates are sequential. Clear both required roles, retaining
                 // their handles so a later epoch can publish a fresh snapshot.
                 if (need_left) left.hand.neutralize_inputs();
                 if (need_right) right.hand.neutralize_inputs();
             }
-            revoke();
+            revoke(&err_poses);
+            flush_with_lock(lock, err_poses);
+        };
+        auto emit_hand=[&](auto& d,fgs::HandFrame& h,bool& aborted,fgs::PendingPoses& err_poses) {
+            fgs::PendingPoses hp;
+            const auto dev_id=d.hand.device_index();
+            h.session=f.session; h.source_ms=f.source_ms; h.permit_ms=f.permit_ms;
+            h.pose.poseTimeOffset=-double(now-f.source_ms*ms)/1e9;
+            if (!d.hand.tick(now/ms,epoch,&h,pair,&err_poses)) {
+                return false;
+            }
+            hp = err_poses;
+            err_poses = {};
+            const uint64_t gen=state_gen;
+            flush_with_lock(lock, hp);
+            if (!ready || standby || epoch!=f.session || state_gen!=gen) {
+                // Repair out-of-order race where a concurrent barrier flushed
+                // disconnected before our stalled connected pose reached vrserver.
+                if (ready && !d.hand.GetPose().deviceIsConnected) {
+                    fgs::PendingPoses repair;
+                    repair.push(dev_id, fgs::disconnected_pose());
+                    flush_with_lock(lock, repair);
+                }
+                aborted=true;
+            }
+            return true;
+        };
+        bool aborted=false;
+        if (need_left) {
+            fgs::PendingPoses err_poses;
+            if (!emit_hand(left,f.left,aborted,err_poses)) { abort_publish(err_poses); return; }
+            if (aborted) return;
+        }
+        if (need_right) {
+            fgs::PendingPoses err_poses;
+            if (!emit_hand(right,f.right,aborted,err_poses)) { abort_publish(err_poses); return; }
         }
     }
     bool ShouldBlockStandbyMode() override { return false; }
-    void EnterStandby() override { std::lock_guard lock(state); standby=true; barrier(); }
-    void LeaveStandby() override { std::lock_guard lock(state); barrier(); standby=false; }
+    void EnterStandby() override {
+        fgs::PendingPoses poses;
+        std::unique_lock lock(state);
+        standby=true;
+        if (!ready) return;
+        barrier(&poses);
+        flush_with_lock(lock, poses);
+    }
+    void LeaveStandby() override {
+        fgs::PendingPoses poses;
+        std::unique_lock lock(state);
+        if (!ready) { standby=false; return; }
+        barrier(&poses);
+        standby=false;
+        flush_with_lock(lock, poses);
+    }
 };
 }
 

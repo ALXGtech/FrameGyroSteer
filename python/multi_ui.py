@@ -9,7 +9,7 @@ import calibration_ui
 import ui as legacy
 from core import POWERS, PRESETS, reset_curve, validate
 from curve_rounding import geometry
-from multi import MOTION_AXES, Z_AXES, axis_response, calibration_required, migrate
+from multi import ALL_AXES, JOY_AXES, MOTION_AXES, Z_AXES, axis_response, calibration_required, migrate, short_axis
 from game_profiles import view_selection
 
 W, H = 1600, 1080
@@ -88,6 +88,7 @@ class UI(legacy.UI):
         self.base_key = self.base_image = self.live_key = self.live_image = None
         self.plot_traces = {}
         self.clone_request = None
+        self.axis_picker = None
         self.action_notice = None
         self.hand_observation = None
         self.lost_notice = self.cal_notice = None
@@ -113,7 +114,7 @@ class UI(legacy.UI):
             self.force_frame_tab = False
         revision = snapshot['profile_revision']
         if revision != self.profile_revision:
-            self.clone_request = None
+            self.clone_request = self.axis_picker = None
             self.profile_revision = revision
             was_hand = self.hand_routes
             self.config = read_config(snapshot['config'])
@@ -142,7 +143,7 @@ class UI(legacy.UI):
     def on(self, value):
         if not value and getattr(self, '_on', False):
             self.action_notice = self.hand_observation = self.lost_notice = self.cal_notice = None
-            self.clone_request = None
+            self.clone_request = self.axis_picker = None
             self.drag = self.pressed = self.selected = self.editor = self.focus = None
         self._on = value
 
@@ -164,9 +165,8 @@ class UI(legacy.UI):
     @property
     def available(self):
         if self.hand_routes:
-            from dashboard_layout import OUTPUTS
-            assigned = {name for r in self.config['routes'].values() for name in r['axes'].values()}
-            return [name for name in OUTPUTS if name in assigned]
+            assigned = {name for r in self.config['routes'].values() for name in r['axes'].values() if name}
+            return [name for name in ALL_AXES if name in assigned]
         return [a for a in MOTION_AXES if self.config['axes'][a]['enabled']]
 
     @property
@@ -300,6 +300,10 @@ class UI(legacy.UI):
         self.set_slider(key,lo+(hi-lo)*max(0.,min(1.,(x-left)/(right-left))))
 
     def key(self, key):
+        if self.axis_picker:
+            if key == 'Escape':
+                self.axis_picker = self.pressed = self.focus = None
+            return
         if (self.hand_routes and key=='Escape' and not self.editor and
                 not (self.library_panel and self.library_panel.is_open)):
             self.end_gesture()
@@ -437,6 +441,9 @@ class UI(legacy.UI):
             yield b('recover',1095,1047,197,29,'Recover settings')
 
     def controls(self):
+        if self.axis_picker:
+            from hand_dashboard import picker_controls
+            return picker_controls(self)
         if self.clone_request:
             return list(CLONE_BUTTONS.items())
         if self.library_panel and self.library_panel.is_open:
@@ -446,7 +453,7 @@ class UI(legacy.UI):
     def end_gesture(self):
         """Flush any last accepted drag sample, then discard transient controls."""
         self.flush_drag()
-        self.clone_request = None
+        self.clone_request = self.axis_picker = None
         self.drag = self.pressed = self.editor = self.selected = self.focus = None
 
     def activate(self, name):
@@ -567,7 +574,7 @@ class UI(legacy.UI):
             for axis in targets:
                 config['axes'][axis].update({k:copy.deepcopy(config['axes'][source][k]) for k in TUNING_FIELDS})
             if self.commit(config, True):
-                    self.message = 'Applied '+source[0]+source[-1]+' -> '+','.join(a[0]+a[-1] for a in targets)
+                    self.message = 'Applied '+short_axis(source)+' -> '+','.join(short_axis(a) for a in targets)
                     if self.hand_routes:
                         self.set_action_notice('applied', self.message)
         elif name=='curve:smooth' and self.targets:
@@ -594,6 +601,22 @@ class UI(legacy.UI):
             super().activate(name)
 
     def pointer(self, kind, x, y):
+        if self.axis_picker:
+            from dashboard_layout import PICKER_BOX
+            from hand_dashboard import picker_controls
+            hit = next((k for k, (l, t, r, b) in picker_controls(self) if l <= x <= r and t <= y <= b), None)
+            if kind == 'down':
+                if hit is not None:
+                    self.focus = self.pressed = hit
+                elif not (PICKER_BOX[0] <= x <= PICKER_BOX[2] and PICKER_BOX[1] <= y <= PICKER_BOX[3]):
+                    self.axis_picker = self.pressed = self.focus = None
+                else:
+                    self.pressed = None
+            elif kind == 'up':
+                if hit and hit == self.pressed:
+                    self.activate(hit)
+                self.pressed = None
+            return
         if self.clone_request:
             hit = next((k for k,(l,t,r,b) in CLONE_BUTTONS.items() if l<=x<=r and t<=y<=b),None)
             if kind=='down':
@@ -640,7 +663,7 @@ class UI(legacy.UI):
 
     @staticmethod
     def scale(axis, h):
-        return max(45 if axis.endswith('Z') else 120,h['angle_range_deg'])
+        return max(45 if axis in Z_AXES else 120, h['angle_range_deg'])
 
     def point_xy(self, u, v, sign=1):
         left,right,cy,gh = self.focus_bounds()
@@ -709,12 +732,36 @@ class UI(legacy.UI):
         width,height=(r0-l)/2,(b0-t)/2
         def xy(angle, out):
             return cx+angle/span*width,cy-out*height
+        is_joy = axis in JOY_AXES
         if base:
-            d.rectangle(rect,fill=PANEL,outline=YELLOW if axis in self.targets else PANEL,width=3)
-            if self.reference:
+            border = YELLOW if axis in self.targets else '#4B7A6C' if (is_joy and self.hand_routes) else PANEL
+            d.rectangle(rect,fill=PANEL,outline=border,width=3)
+            if self.hand_routes:
+                from hand_dashboard import mode_stick_tag
+                tag = 'JOY' if is_joy else mode_stick_tag(self)
+                tag_fill = '#243C38' if is_joy else '#22313F'
+                tag_edge = '#5CA895' if is_joy else '#5E94B3'
+                tag_ink = GREEN if is_joy else BLUE
+                comps = {c for r_cfg in self.config['routes'].values() for c, a in r_cfg['axes'].items() if a == axis}
+                motion_suffix = (' (' + {'X': 'Roll', 'Y': 'Pitch', 'Z': 'Yaw'}[next(iter(comps))] + ')'
+                                 if len(comps) == 1 else '')
+                if self.reference:
+                    self.text(d,x+14,y+7,'Gyro output (%)',17,DIM)
+                    chip = (x+164, y+7, x+208, y+31)
+                    d.rounded_rectangle(chip, 4, fill=tag_fill, outline=tag_edge)
+                    d.text(((chip[0]+chip[2])//2, (chip[1]+chip[3])//2), tag,
+                           font=self.f[17].font_variant(size=14), fill=tag_ink, anchor='mm')
+                    self.fit_text(d, x+216, y+19, title(axis)+motion_suffix, 19, FG, (r-215)-(x+216), center_y=True)
+                else:
+                    chip = (x+10, y+8, x+54, y+32)
+                    d.rounded_rectangle(chip, 4, fill=tag_fill, outline=tag_edge)
+                    d.text(((chip[0]+chip[2])//2, (chip[1]+chip[3])//2), tag,
+                           font=self.f[17].font_variant(size=14), fill=tag_ink, anchor='mm')
+                    self.fit_text(d, x+62, y+20, title(axis)+motion_suffix, 19, FG, (r-210)-(x+62), center_y=True)
+            elif self.reference:
                 self.text(d,x+14,y+7,'Gyro output (%)',17,DIM)
             else:
-                self.text(d,x+12,y+6,title(axis),19 if self.hand_routes else 22)
+                self.text(d,x+12,y+6,title(axis),22)
             d.rectangle((l,t,r0,b0),fill=PLOT)
             range_x=xy(h['angle_range_deg'],0)[0]-cx
             dead_x=xy(h['input_deadzone_deg'],0)[0]-cx
@@ -750,7 +797,7 @@ class UI(legacy.UI):
         if base or axis not in self.plot_traces:
             self.plot_traces[axis] = plot_trace(h, span)
         trace = self.plot_traces[axis]
-        tint=AMBER if axis.endswith('X') else legacy.TEAL if axis.endswith('Y') else LAV
+        tint = AMBER if is_joy else (AMBER if axis.endswith('X') else legacy.TEAL if axis.endswith('Y') else LAV)
         if state and state.get('active') and state.get('angle') is not None:
             angle = max(-span,min(span,state['angle']))
             px,py=xy(angle,state['output'])
@@ -771,12 +818,13 @@ class UI(legacy.UI):
             d.polygon([(px,py-7),(px+7,py),(px,py+7),(px-7,py)],fill=tint)
             self.text(d,r-205,y+8,f"{state['angle']:+.1f} deg / {state['output']*100:+.0f}%",17,tint)
         if base or state:
-            d.line([xy(a,out) for a,out in trace],fill=BLUE,width=2)
+            curve_ink = GREEN if (is_joy and self.hand_routes) else BLUE
+            d.line([xy(a,out) for a,out in trace],fill=curve_ink,width=2)
             if self.editable:
                 for i,(u,v) in enumerate(h['points']):
                     for sign in (-1,1):
                         px,py=self.point_xy(u,v,sign)
-                        d.ellipse((px-6,py-6,px+6,py+6),fill=FG if i==self.selected else BLUE)
+                        d.ellipse((px-6,py-6,px+6,py+6),fill=FG if i==self.selected else curve_ink)
 
     def render(self, snapshot):
         frame = self._render_dashboard(snapshot)

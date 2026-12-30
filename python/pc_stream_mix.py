@@ -17,19 +17,31 @@ PART = struct.Struct('<40f3fI3d4d3d3d')
 def destinations(config):
     if config.get('schema_version') == 5:
         enabled = {axis for route in config['routes'].values() for axis in route['axes'].values() if axis}
-    else:
+    elif 'axes' in config:
         enabled = {k for k,v in config['axes'].items() if v['enabled']}
+    else:
+        return 1 if any(h.get('enabled') for h in config.get('hands', {}).values()) else 0
     if enabled & {'Left_Z','Right_Z'}:
         return 3
     return (int(bool(enabled & {'Left_X','Left_Y'})) |
             (int(bool(enabled & {'Right_X','Right_Y'})) << 1))
 
 
+def joy_destinations(config):
+    from multi import JOY_AXES
+    if config.get('schema_version') == 5:
+        enabled = {axis for route in config['routes'].values() for axis in route['axes'].values() if axis}
+    else:
+        enabled = set()
+    return [axis for axis in JOY_AXES if axis in enabled]
+
+
 def compose_pair(session, stamp_ms, mask, physical, output):
+    from multi import JOY_AXES
     sides = ('left','right')
     if mask not in (1,2,3) or set(physical)!={s for i,s in enumerate(sides) if mask & 1<<i}:
         raise ValueError('Invalid controller destinations')
-    active = {k:v['output'] for k,v in output.items() if v['active']}
+    active = {k:v['output'] for k,v in output.items() if v['active'] and k not in JOY_AXES}
     if any(k not in {f'{s.title()}_{d}' for s in sides for d in 'XYZ'} or not number(v,-1,1)
            for k,v in active.items()):
         raise ValueError('Invalid gyro contribution')

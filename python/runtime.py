@@ -33,6 +33,15 @@ def fresh_hand_frame(data, now):
     return type(stamp) in (int, float) and 0 <= now-stamp < .25
 
 
+def _log_event(kind, **fields):
+    try:
+        payload = dict(kind=kind, pid=os.getpid(), mono_ms=int(time.monotonic() * 1000))
+        payload.update(fields)
+        print(json.dumps(payload, default=str), flush=True)
+    except Exception:
+        pass
+
+
 def calibration_target(data, side, now):
     identity = data.get('calibration_identity', {}).get(side, {})
     present = data.get('dashboard_status', {}).get('present', {}).get(side)
@@ -379,24 +388,40 @@ class RawReader:
             if not self.enabled.wait(.2):
                 continue
             ws = None
+            stage = 'init'
+            t0 = time.monotonic()
             try:
                 def devices():
                     req = urllib.request.Request(ORIGIN+'/input/getstate.json', headers=HEADERS)
                     with urllib.request.urlopen(req, timeout=.3) as r:
                         state = json.load(r)
                     return self.inventory(state.get('devices'))
+                stage, t0 = 'init_devices', time.monotonic()
                 found = devices()
+                stage, t0 = 'ws_open', time.monotonic()
                 ws = VrSocket(timeout=.3)
                 ws.sock.settimeout(.03)
                 ws.open('framegyrosteer_' + str(os.getpid()))
                 roots = {d['root_path'] for d in self.physical_devices(found)}
+                # subscribed_roots deduplicates WS subscribe across flip-back; roots filters active paths.
+                subscribed_roots = set(roots)
                 for root in roots:
                     ws.subscribe(root)
                 with self.lock:
                     self.devices, self.fields = found, {}
                     self.checked, self.error = time.monotonic(), ''
+                def _phys_id(ds):
+                    return sorted(tuple(str(d.get(k)) for k in (
+                        'serial_number', 'side', 'device_path', 'is_connected', 'container')) for d in ds)
+                def _root_map(ds):
+                    return sorted((str(d.get('serial_number')), str(d.get('side')),
+                                   str(d.get('root_path'))) for d in ds)
+                def _root_owners(ds):
+                    return {d['root_path']: (str(d.get('serial_number')), str(d.get('side')))
+                            for d in self.physical_devices(ds)}
                 next_check = 0.
                 while self.enabled.is_set() and not self.stop_event.is_set():
+                    stage, t0 = 'ws_messages', time.monotonic()
                     for message in ws.messages(timeout=.02):
                         update = web_update(message, roots)
                         if update:
@@ -404,19 +429,39 @@ class RawReader:
                                 merge_components(self.fields.setdefault(update['device'], {}), update['components'])
                     now = time.monotonic()
                     if now >= next_check:
+                        stage, t0 = 'poll_devices', now
                         current = devices()
-                        identity = lambda ds: sorted(tuple(str(d.get(k)) for k in (
-                            'serial_number', 'root_path', 'side', 'device_path', 'is_connected', 'container')) for d in ds)
-                        if identity(current) != identity(found):
+                        if _phys_id(current) != _phys_id(found):
+                            _log_event('raw_reader_reset', reason='identity_changed',
+                                       old=_phys_id(found), new=_phys_id(current))
                             break
-                        with self.lock:
-                            self.checked = time.monotonic()
+                        if _root_map(current) != _root_map(found):
+                            prev_owners = _root_owners(found)
+                            new_owners = _root_owners(current)
+                            new_roots = set(new_owners)
+                            for root in new_roots - subscribed_roots:
+                                ws.subscribe(root)
+                                subscribed_roots.add(root)
+                            roots = new_roots
+                            found = current
+                            with self.lock:
+                                self.devices = current
+                                self.fields = {k: v for k, v in self.fields.items()
+                                               if k in new_roots and prev_owners.get(k) == new_owners.get(k)}
+                                self.checked = time.monotonic()
+                        else:
+                            with self.lock:
+                                self.checked = time.monotonic()
                         next_check = now + 1
                     if len(ws.buf) + len(ws.parts) > 1024*1024:
                         raise ValueError('Raw-input message limit exceeded')
             except Exception as error:
                 with self.lock:
                     self.error = str(error)
+                if self.enabled.is_set() and not self.stop_event.is_set():
+                    _log_event('raw_reader_reset', reason='exception', stage=stage,
+                               elapsed_ms=round((time.monotonic() - t0) * 1000., 1),
+                               error=repr(error))
             finally:
                 with self.lock:
                     self.checked = 0.
@@ -426,25 +471,55 @@ class RawReader:
             self.stop_event.wait(.5)
 
 
-def tracking_runtime():
+_TRACKING_RUNTIME_CACHE = None
+
+
+def _read_vrserver_stat(proc_dir, pid_name):
+    try:
+        raw = (proc_dir / pid_name / 'stat').read_text()
+    except OSError:
+        return None
+    lp = raw.find('(')
+    rp = raw.rfind(')')
+    if lp < 0 or rp <= lp or raw[lp + 1:rp] != 'vrserver':
+        return None
+    fields = raw[rp + 2:].split()
+    if len(fields) <= 19 or fields[0] in ('Z', 'X', 'x'):
+        return None
+    return fields[19]
+
+
+def tracking_runtime(proc_root=None):
+    global _TRACKING_RUNTIME_CACHE
+    proc_dir = Path('/proc') if proc_root is None else Path(proc_root)
+    cached = _TRACKING_RUNTIME_CACHE
+    if cached is not None and cached[0] == proc_dir:
+        _, pid_name, starttime = cached
+        if _read_vrserver_stat(proc_dir, pid_name) == starttime:
+            return boot_id(), [(pid_name, starttime)]
+        _TRACKING_RUNTIME_CACHE = None
     processes = []
-    for p in Path('/proc').iterdir():
+    for p in proc_dir.iterdir():
         if not p.name.isdigit():
             continue
         try:
-            if (p/'comm').read_text().strip() == 'vrserver':
-                processes.append((p.name, (p/'stat').read_text().split()[21]))
+            if (p / 'comm').read_text().strip() == 'vrserver':
+                start = _read_vrserver_stat(proc_dir, p.name)
+                if start is not None:
+                    processes.append((p.name, start))
         except (OSError, IndexError):
             continue
     if len(processes) != 1:
+        _TRACKING_RUNTIME_CACHE = None
         raise RuntimeError('Cannot identify tracking runtime')
+    _TRACKING_RUNTIME_CACHE = (proc_dir, processes[0][0], processes[0][1])
     return boot_id(), processes
 
 
 class TrackingSpace:
-    def __init__(self, system):
+    def __init__(self, system, runtime=None):
         self.system = system
-        self.runtime = tracking_runtime()
+        self.runtime = tracking_runtime() if runtime is None else runtime
         self.key = hashlib.sha256(repr(self.runtime).encode()).hexdigest()
         self.values = self.origin = None
         self.next_check = time.monotonic()+1.
@@ -470,6 +545,9 @@ class TrackingSpace:
 
 def origin_id(system):
     return TrackingSpace(system).read()[0]
+
+
+_BRIDGE_AUTO_SCAN_RETRY_DELAYS = (5.0, 10.0)
 
 
 class Worker:
@@ -501,6 +579,16 @@ class Worker:
             profile_reader = lambda rows: prepare(rows, lookup, self.profiles)
         self.games = GameMonitor(profile_reader=profile_reader)
         self.pad = Outputs(lease, self.games.permit)
+        self.vjoy = None
+        self.vjoy_error = ''
+        self.pc_bridge = None
+        self.pc_bridge_scanning = False
+        self.pc_joy_armed = False
+        self.pc_stream_active = False
+        self._bridge_auto_active = False
+        self._bridge_auto_attempts = 0
+        self._bridge_next_auto_scan = 0.0
+        self._bridge_dhcp_fallback_done = False
         self.registration_error = registration_error
         self.output_allowed = output_allowed
         self.pc_selected = False
@@ -535,7 +623,155 @@ class Worker:
         self.intervals = []
         self.game_continuity = None
         self.pad_revocations = 0
+        self._last_output_block = None
         self.thread = threading.Thread(target=self.run, name='steering', daemon=True)
+
+    def _active_owners(self):
+        hands = getattr(self.multi, '_hands', None) if self.multi else None
+        return dict(hands.channel_owners) if hands and hands.channel_owners else {}
+
+    def _release_vjoy(self):
+        if self.vjoy is not None and self.vjoy.is_open:
+            self.vjoy.close()
+        self.vjoy_error = ''
+
+    def _disarm_pc_bridge(self):
+        if self.pc_bridge is not None:
+            self.pc_bridge.disarm()
+
+    def set_pc_joy_armed(self, armed):
+        with self.lock:
+            armed = bool(armed)
+            was_active = self.pc_stream_active
+            self.pc_joy_armed = armed
+            if armed:
+                self.pc_stream_active = True
+                if not was_active:
+                    self._bridge_auto_attempts = 0
+                    self._bridge_next_auto_scan = 0.0
+                    self._bridge_dhcp_fallback_done = False
+            else:
+                self._disarm_pc_bridge()
+
+    def set_pc_stream_active(self, active):
+        with self.lock:
+            active = bool(active)
+            if active and not self.pc_stream_active:
+                self._bridge_auto_attempts = 0
+                self._bridge_next_auto_scan = 0.0
+                self._bridge_dhcp_fallback_done = False
+            self.pc_stream_active = active
+
+    def scan_pc_bridge(self, addresses=('255.255.255.255',), manual=False):
+        with self.lock:
+            if self.pc_bridge is None:
+                from fgs_pc_bridge import FgsPcBridgeClient
+                self.pc_bridge = FgsPcBridgeClient()
+            bridge = self.pc_bridge
+            self.pc_bridge_scanning = True
+        try:
+            return bridge.scan(addresses=addresses)
+        finally:
+            st = bridge.status_dict()
+            configured = st['configured']
+            online = st['online']
+            with self.lock:
+                self.pc_bridge_scanning = False
+                if manual:
+                    if self._bridge_auto_active and not configured:
+                        self._bridge_auto_attempts = 3
+                        self._bridge_next_auto_scan = math.inf
+                    if configured and not online:
+                        self._bridge_dhcp_fallback_done = True
+                elif self._bridge_auto_active and not configured and self._bridge_auto_attempts > 0:
+                    idx = self._bridge_auto_attempts - 1
+                    self._bridge_next_auto_scan = (
+                        time.monotonic() + _BRIDGE_AUTO_SCAN_RETRY_DELAYS[idx]
+                        if idx < len(_BRIDGE_AUTO_SCAN_RETRY_DELAYS) else math.inf
+                    )
+
+    def start_pc_bridge_scan(self, manual=False):
+        with self.lock:
+            if self.pc_bridge_scanning:
+                if manual:
+                    self._bridge_auto_attempts = 0
+                    self._bridge_next_auto_scan = 0.0
+                    self._bridge_dhcp_fallback_done = False
+                return False
+            if manual:
+                self._bridge_dhcp_fallback_done = True
+            self.pc_bridge_scanning = True
+        threading.Thread(
+            target=self.scan_pc_bridge,
+            kwargs={'manual': manual},
+            name='fgs-pc-bridge-scan',
+            daemon=True,
+        ).start()
+        return True
+
+    def _sync_pc_bridge(self, config, pc_selected, now, active, epoch=None):
+        with self.lock:
+            if epoch is not None and epoch != self.epoch:
+                return
+            if pc_selected and self.layout_writer is not None and not self.pc_layout_ready:
+                return
+        from pc_stream_mix import joy_destinations
+        needed = bool(pc_selected and joy_destinations(config))
+        if not needed:
+            with self.lock:
+                if epoch is not None and epoch != self.epoch:
+                    return
+                bridge = self.pc_bridge
+                self._bridge_auto_active = False
+                self._bridge_auto_attempts = 0
+                self._bridge_next_auto_scan = 0.0
+                self._bridge_dhcp_fallback_done = False
+            if bridge is not None:
+                bridge.close()
+            return
+        with self.lock:
+            if epoch is not None and epoch != self.epoch:
+                return
+            if not self._bridge_auto_active:
+                self._bridge_auto_active = True
+                self._bridge_auto_attempts = 0
+                self._bridge_next_auto_scan = now
+                self._bridge_dhcp_fallback_done = False
+            if self.pc_bridge is None:
+                from fgs_pc_bridge import FgsPcBridgeClient
+                self.pc_bridge = FgsPcBridgeClient()
+            bridge = self.pc_bridge
+        bridge.maybe_reload_config(now)
+        st = bridge.status_dict()
+        if st['configured']:
+            interval = (2.0 if (active and st['online']) else
+                        5.0 if (not active and st['online']) else
+                        10.0 if active else 30.0)
+            bridge.poll_status(now, interval_s=interval)
+            st = bridge.status_dict()
+            missed = bridge.missed_probe_ready(now, 0.4) if not st['online'] else False
+            trigger_dhcp = False
+            with self.lock:
+                if epoch is not None and epoch != self.epoch:
+                    return
+                if st['online']:
+                    self._bridge_dhcp_fallback_done = False
+                elif missed and not self._bridge_dhcp_fallback_done and not self.pc_bridge_scanning:
+                    self._bridge_dhcp_fallback_done = True
+                    trigger_dhcp = True
+            if trigger_dhcp:
+                self.start_pc_bridge_scan(manual=False)
+        else:
+            trigger_auto = False
+            with self.lock:
+                if epoch is not None and epoch != self.epoch:
+                    return
+                if (self._bridge_auto_active and self._bridge_auto_attempts < 3
+                        and not self.pc_bridge_scanning and now >= self._bridge_next_auto_scan):
+                    self._bridge_auto_attempts += 1
+                    trigger_auto = True
+            if trigger_auto:
+                self.start_pc_bridge_scan(manual=False)
 
     def start(self):
         self.pad.legacy.start_watchdog()
@@ -639,6 +875,8 @@ class Worker:
             mode = self.config['output_mode']
             active = self.on
             self.pad.release()
+            self._release_vjoy()
+            self._disarm_pc_bridge()
             self.on = active if self.pc_selected else False
             self.wants_on = False
             self.calibration = None
@@ -720,6 +958,8 @@ class Worker:
                     self.data = {}
                     try:
                         self.pad.release()
+                        self._release_vjoy()
+                        self._disarm_pc_bridge()
                     except (OSError, RuntimeError) as error:
                         self.fault = 'Output release failed: '+str(error)
             return affected
@@ -767,6 +1007,8 @@ class Worker:
         try:
             # Output is gated above; neutralize before any durable mutation.
             self.pad.release()
+            self._release_vjoy()
+            self._disarm_pc_bridge()
             saved = writer.commit_clone(row, guard)
             with self.lock:
                 # Acceptance is the writer's guard, before disk I/O. After that,
@@ -814,6 +1056,7 @@ class Worker:
                     self.layout_preview = None
                     self.layout_shared_selected = False
             self.pad.release()
+            self._release_vjoy()
             self.on = False
             self.profile_context = context
             self.profile = identity if context else None
@@ -931,7 +1174,10 @@ class Worker:
             elif not self.pc_selected and not self.profile_current(profile_revision):
                 raise RuntimeError('Waiting for game profile')
             config = validate(copy.deepcopy(config))
-            if self.force_on and config['output_mode'] != 'frame_controller':
+            from pc_stream_mix import destinations, joy_destinations
+            pure_joy_pad = (config['output_mode'] == 'gamepad' and
+                            not destinations(config) and bool(joy_destinations(config)))
+            if self.force_on and config['output_mode'] != 'frame_controller' and not pure_joy_pad:
                 raise ValueError('Exit Non-Steam Force On before switching output')
             for side in ('left', 'right'):
                 config['hands'][side]['calibration'] = self.config['hands'][side]['calibration']
@@ -945,12 +1191,16 @@ class Worker:
                 self.reset_pending = True
                 try:
                     self.pad.release()
+                    self._release_vjoy()
                 except (OSError, RuntimeError) as error:
                     self.fault = 'Output release failed: '+str(error)
                     raise
                 if writer is not None:
                     self.profile_revision += 1
                     self.data = {}
+            if not joy_destinations(config):
+                self._release_vjoy()
+                self._disarm_pc_bridge()
             changed = config != self.config
             if changed or writer is None:
                 edited = changed and dict(config, output_mode=self.config['output_mode']) != self.config
@@ -991,6 +1241,11 @@ class Worker:
             if writer is not None and switching:
                 writer.flush(self._layout_bound_key())
             self.pad.release()
+            self._release_vjoy()
+            self._disarm_pc_bridge()
+            self.pc_joy_armed = False
+            self.pc_stream_active = False
+            self._bridge_auto_active = False
             if enabled and self.pc_previous is not None:
                 self.config = self.pc_previous
                 self.pc_previous = self.pc_path = None
@@ -1045,6 +1300,7 @@ class Worker:
             self.reset_pending = True
             self.data = {}
             self.pad.release()
+            self._release_vjoy()
             self.cloning = True
         try:
             writer.flush(key, wait=True)
@@ -1058,9 +1314,12 @@ class Worker:
                 self.layout_shared_selected = False
                 self.force_on = enabled
                 if enabled:
+                    from pc_stream_mix import destinations, joy_destinations
                     self.force_previous_mode = self.config['output_mode']
                     self._load_layout(row)
-                    self.config['output_mode'] = 'frame_controller'
+                    pure_joy_pad = (self.force_previous_mode == 'gamepad' and
+                                    not destinations(self.config) and bool(joy_destinations(self.config)))
+                    self.config['output_mode'] = 'gamepad' if pure_joy_pad else 'frame_controller'
                     self.profile = DEFAULT
                     self.profile_context = ('non-steam-force',)
                     self.profile_label = 'Last used'
@@ -1107,23 +1366,58 @@ class Worker:
             self.version += 1
             self.data = {}
 
+    def _note_output_block(self, reason, has_game):
+        if reason != self._last_output_block:
+            if reason is not None:
+                _log_event('steer_output_blocked', reason=reason, has_game=has_game, force_on=self.force_on)
+            else:
+                _log_event('steer_output_unblocked', after=self._last_output_block, has_game=has_game)
+            self._last_output_block = reason
+
     def emit_output(self, active, has_game, epoch=None, version=None):
         if self.output_allowed:
             with self.lock:
-                if self.pc_selected or self.cloning:
+                if self.cloning:
                     return
                 if epoch is not None and epoch != self.epoch:
                     return
                 if version is not None and version != self.version:
                     return
-                force = self.force_on and self.config['output_mode'] == 'frame_controller'
-                if self.profiles is not None and not force and (not self.profile_current() or not self.profile.appid):
-                    self.pad.release()
+                if self.pc_selected:
+                    from pc_stream_mix import destinations, joy_destinations
+                    from multi import joy_output_sample
+                    stick_assigned = bool(destinations(self.config))
+                    joy_assigned = bool(joy_destinations(self.config))
+                    if joy_assigned:
+                        if self.pc_bridge is None:
+                            from fgs_pc_bridge import FgsPcBridgeClient
+                            self.pc_bridge = FgsPcBridgeClient()
+                        if self.pc_joy_armed and not stick_assigned and self.on:
+                            self.pc_bridge.send_axes(joy_output_sample(active), active=True, poll=False)
+                        else:
+                            self._disarm_pc_bridge()
+                    else:
+                        self._disarm_pc_bridge()
                     return
-                if self.config['output_mode'] == 'frame_controller' and self.registration_error:
+                from pc_stream_mix import destinations, joy_destinations
+                stick_assigned = bool(destinations(self.config)) if self.multi else True
+                joy_assigned = bool(joy_destinations(self.config)) if self.multi else False
+                has_active = bool(self.multi and isinstance(active, dict) and any(s.get('active') for s in active.values()))
+                force = self.force_on and (self.config['output_mode'] == 'frame_controller' or
+                                           (not stick_assigned and joy_assigned))
+                if self.profiles is not None and not force and (not self.profile_current() or not self.profile.appid):
+                    if has_active:
+                        self._note_output_block('profile_not_current' if not self.profile_current() else 'no_appid', has_game)
+                    self.pad.release()
+                    self._release_vjoy()
+                    return
+                if stick_assigned and self.config['output_mode'] == 'frame_controller' and self.registration_error:
                     error = self.registration_error()
                     if error:
+                        if has_active:
+                            self._note_output_block('registration_error:' + str(error), has_game)
                         self.pad.release()
+                        self._release_vjoy()
                         self.on = False
                         self.wants_on = False
                         for controller in self.controllers.values():
@@ -1132,10 +1426,33 @@ class Worker:
                         return
                 allowed = (force or self.config['output_mode'] == 'frame_controller' and (self.profiles is None or bool(has_game)) or
                            bool(has_game) and has_game == self.games.target())
+                if has_active:
+                    self._note_output_block(None if (self.on and allowed) else ('gyro_off' if not self.on else 'not_allowed'), has_game)
                 if self.multi:
-                    from multi import output_sample
-                    mask, values = output_sample(active) if self.on and allowed else (0, [0.]*4)
-                    self.pad.update_axes(mask, values, self.config['output_mode'])
+                    from multi import joy_output_sample, output_sample
+                    if stick_assigned:
+                        mask, values = output_sample(active) if self.on and allowed else (0, [0.]*4)
+                        self.pad.update_axes(mask, values, self.config['output_mode'])
+                    else:
+                        self.pad.release()
+                    if joy_assigned and self.on and allowed:
+                        if self.vjoy is None:
+                            from virtual_joy import FgsVirtualStick
+                            self.vjoy = FgsVirtualStick()
+                        ok = self.vjoy.emit(joy_output_sample(active))
+                        if ok:
+                            self.vjoy_error = ''
+                            if not stick_assigned:
+                                self.pad.status = 'Output ready: FGS Virtual Stick'
+                        else:
+                            msg = 'Virtual Joy unavailable: ' + (self.vjoy.last_error or 'uinput error')
+                            if msg != self.vjoy_error:
+                                _log_event('vjoy_error', error=self.vjoy.last_error)
+                            self.vjoy_error = msg
+                            if not stick_assigned:
+                                self.pad.status = msg
+                    else:
+                        self._release_vjoy()
                 else:
                     self.pad.update(bool(active) and self.on and allowed,
                                     active[0]['output'] if active else 0., self.config['output_mode'])
@@ -1181,6 +1498,7 @@ class Worker:
                 if self.multi:
                     self.multi.clear()
                 self.pad.release()
+                self._release_vjoy()
                 self.calibration = None
                 if first_use and self.layout_writer is not None:
                     self._record_layout_use()
@@ -1210,6 +1528,7 @@ class Worker:
                 self.notice = None
                 self.controllers[value].clear()
                 self.pad.release()
+                self._release_vjoy()
             elif name == 'cancel_calibration':
                 self.calibration = None
                 self.calibration_notice(value, 'rejected', 'Calibration cancelled', now)
@@ -1286,8 +1605,17 @@ class Worker:
                 profile['dashboard_notice'] = self.notice
             if data.get('output_problem') and not self.pc_selected and not profile.get('blocking_error'):
                 profile['blocking_error'] = data['output_problem']
+            pc_bridge_info = (dict(self.pc_bridge.status_dict(), scanning=self.pc_bridge_scanning)
+                              if self.pc_bridge is not None
+                              else dict(configured=False, online=False, host='', host_name='',
+                                        port=39721, rtt_ms=None, fgs_slot=1, fgs_slot_ok=False,
+                                        error='', scanning=self.pc_bridge_scanning))
             return copy.deepcopy(dict(data, **profile, on=self.on, config=published, version=version, force_on=self.force_on,
                                       output_status=self.pad.status, writes=self.pad.writes,
+                                      vjoy_open=bool(self.vjoy and self.vjoy.is_open),
+                                      vjoy_error=self.vjoy_error,
+                                      pc_bridge=pc_bridge_info,
+                                      pc_joy_armed=self.pc_joy_armed,
                                       error=self.fault or self.pad.legacy.fault or self.data.get('error', '') or
                                       (self.registration_error() if self.registration_error and
                                        self.config['output_mode'] == 'frame_controller' else '')))
@@ -1322,6 +1650,8 @@ class Worker:
         try:
             self.emit_output(active, has_game, epoch, version)
         except (OSError, ValueError, RuntimeError) as error:
+            _log_event('steer_worker_reset', reason='emit_error', owners=self._active_owners(),
+                       error=repr(error), has_game=has_game)
             self.pad.release()
             self.pad.status = str(error) or type(error).__name__
             for controller in self.controllers.values():
@@ -1331,11 +1661,12 @@ class Worker:
             return self.pad.status
         if (not self.pc_selected and has_game and self.output_allowed and self.on
                 and self.config['schema_version'] == 5):
+            from multi import MOTION_AXES
             if not any(s['active'] for s in active.values()):
                 # Releasing the grip is not a successful retry of a failed write.
                 if (self.data.get('version'), self.data.get('epoch')) == (version, epoch):
                     return self.data.get('output_problem', '')
-            elif self.config['output_mode'] == 'gamepad':
+            elif self.config['output_mode'] == 'gamepad' and any(active.get(a, {}).get('active') for a in MOTION_AXES):
                 if self.pad.legacy.trigger_blocked or not self.pad.legacy.owned:
                     return (self.pad.status if self.pad.status.startswith(('No Steam Input', 'Waiting', 'Gamepad: LT/RT'))
                             else 'Gamepad output unavailable')
@@ -1361,14 +1692,24 @@ class Worker:
         origin, has_game = '', False
         space = None
         physical_paths = None
+        physical_path_handles = {}
         last_tick = time.monotonic()
+        was_on = False
+        fb_mismatch_since = None
+        fb_mismatch_logged = False
+        fb_mismatch_axis = None
         try:
             while not self.stop_event.is_set():
                 now = time.monotonic()
                 self.heartbeat = now
                 if self.profiles is not None and self.sync_profile(has_game):
+                    if self.on or self._active_owners():
+                        _log_event('steer_worker_reset', reason='profile_sync', owners=self._active_owners(),
+                                   old_has_game=has_game, profile_label=self.profile_label)
                     origin, has_game, native_fb = '', False, None
                     next_metadata = next_feedback = 0.
+                    fb_mismatch_since = None
+                    fb_mismatch_logged = False
                 with self.lock:
                     config = copy.deepcopy(self.config)
                     frame_version = self.version
@@ -1376,6 +1717,8 @@ class Worker:
                     epoch = self.epoch
                     pc_preview = self.pc_selected
                     if self.reset_pending:
+                        if self._active_owners():
+                            _log_event('steer_worker_reset', reason='reset_pending', owners=self._active_owners())
                         for c in self.controllers.values():
                             c.clear()
                         if self.multi:
@@ -1386,12 +1729,21 @@ class Worker:
                     name, value, command_epoch = self.queue.get_nowait()
                     self.apply_command(name, value, command_epoch, now)
                 if not self.on:
+                    if was_on:
+                        _log_event('steer_worker_reset', reason='gyro_off', owners=self._active_owners(), has_game=has_game)
+                        was_on = False
+                        fb_mismatch_since = None
+                        fb_mismatch_logged = False
+                        self._release_vjoy()
+                        self._disarm_pc_bridge()
+                    self._sync_pc_bridge(config, pc_preview, now, active=False, epoch=epoch)
                     raw.enabled.clear()
                     if self.profiles is None:
                         self.games.pause()
                     last_tick = now
                     self.stop_event.wait(.05)
                     continue
+                was_on = True
                 raw.enabled.set()
                 if self.profiles is None:
                     if config['output_mode'] == 'gamepad':
@@ -1401,6 +1753,10 @@ class Worker:
                 if not pc_preview and config['output_mode'] == 'gamepad':
                     _, continuity = self.games.token()
                     if continuity != self.game_continuity or self.pad.legacy.revocations != self.pad_revocations:
+                        if self._active_owners():
+                            _log_event('steer_worker_reset', reason='gamepad_continuity_or_revocation',
+                                       owners=self._active_owners(), continuity=continuity,
+                                       revocations=self.pad.legacy.revocations)
                         for c in self.controllers.values():
                             c.clear()
                         self.pad.release()
@@ -1411,14 +1767,25 @@ class Worker:
                 if now >= next_metadata:
                     next_game = False if pc_preview else self.target(config['output_mode'])
                     if self.multi:
-                        if space is None or space.runtime != tracking_runtime():
-                            space = TrackingSpace(system)
+                        rt = tracking_runtime()
+                        if space is None or space.runtime != rt:
+                            if space is not None or self._active_owners():
+                                _log_event('steer_worker_reset', reason='tracking_runtime_changed',
+                                           owners=self._active_owners())
+                            space = TrackingSpace(system, runtime=rt)
+                            physical_paths = None
+                            physical_path_handles.clear()
                             self.multi.clear()
                             self.pad.release()
+                        space.next_check = now + 1.5
                         next_origin = origin
                     else:
                         next_origin = origin_id(system)
                     if next_origin != origin or next_game != has_game:
+                        if self._active_owners() or (has_game and next_game != has_game) or (origin and next_origin != origin):
+                            _log_event('steer_worker_reset', reason='scene_or_origin_changed',
+                                       owners=self._active_owners(), old_game=has_game, new_game=next_game,
+                                       old_origin=origin, new_origin=next_origin)
                         for c in self.controllers.values():
                             c.clear()
                         self.pad.release()
@@ -1476,19 +1843,29 @@ class Worker:
                                 from frame_physical_source_probe import Paths, read_components
                                 if physical_paths is None:
                                     physical_paths = c.cast(self.vr.getGenericInterface('FnTable:IVRPaths_002'),c.POINTER(Paths)).contents
+                                    physical_path_handles.clear()
                                 names = ('/input/grip/value','/input/grip/click','/input/bumper/click',
                                          '/input/thumbstick/x','/input/thumbstick/y')
-                                items = read_components(physical_paths,int(str(root),0),names)
+                                items = read_components(physical_paths,int(str(root),0),names,physical_path_handles)
                                 state = {name: item.get('scalar',item.get('boolean')) for name,item in zip(names,items)}
                                 controls_valid = len(items)==len(names)
                             except Exception as error:
+                                physical_path_handles.clear()
                                 raw_error = 'Physical preview: '+str(error)
                     rotation = [float(pose.mDeviceToAbsoluteTracking.m[i][j]) for i in range(3) for j in range(3)] if pose else []
+                    rot_ok = valid_rotation(rotation)
                     good = bool(coherent and pose and pose.bPoseIsValid and head.bPoseIsValid and length > .1
-                                and now-checked < 1.5 and valid_rotation(rotation))
+                                and now-checked < 1.5 and rot_ok)
                     present = RawReader.presence(inventory, side, checked, now)
+                    diag = dict(coherent=coherent, pose_connected=bool(pose),
+                                pose_valid=bool(pose and pose.bPoseIsValid),
+                                head_valid=bool(head.bPoseIsValid), head_len=round(length, 3),
+                                checked_age_ms=round((now - checked) * 1000., 1) if checked else None,
+                                valid_rot=rot_ok, controls_valid=controls_valid,
+                                raw_error=raw_error or '', basis_id=basis[0] if basis else None,
+                                origin=origin)
                     sample = dict(valid=good, present=present, rotation=rotation, right=right, serial=serial, origin=origin,
-                                    tracking_basis=basis, controls_valid=controls_valid,
+                                    tracking_basis=basis, controls_valid=controls_valid, diag=diag,
                                    grip=state.get('/input/grip/value'), click=state.get('/input/grip/click'),
                                    bumper=state.get('/input/bumper/click'),
                                   stick=state.get('/input/thumbstick/x'), stick_x=state.get('/input/thumbstick/x'),
@@ -1523,6 +1900,10 @@ class Worker:
                     if frame_version is None:
                         continue
                 axis_states = self.multi.update(config, samples, now, self.calibration[0] if self.calibration else None) if self.multi else None
+                hands_eng = getattr(self.multi, '_hands', None) if self.multi else None
+                if hands_eng and hands_eng.events:
+                    for ev in hands_eng.events:
+                        _log_event(**ev, has_game=has_game, force_on=self.force_on)
                 active = axis_states if self.multi else [h for h in hands.values() if h['active']]
                 if not pc_preview and config['output_mode'] == 'gamepad' and (self.games.token()[1] != self.game_continuity or
                                                             self.pad.legacy.revocations != self.pad_revocations):
@@ -1534,6 +1915,9 @@ class Worker:
                             state.update(active=False, output=0.)
                     else:
                         active = []
+                with self.lock:
+                    bridge_active = self.pc_stream_active if pc_preview else True
+                self._sync_pc_bridge(config, pc_preview, now, active=bridge_active, epoch=epoch)
                 output_problem = self.update_frame_output(active, has_game, epoch, frame_version)
                 if not self.output_allowed:
                     self.pad.status = 'Menu check: game output disabled'
@@ -1546,6 +1930,41 @@ class Worker:
                     next_feedback = now+.05
                     measured = read_native_feedback(self.pad.native.path.parent, has_game)
                     native_fb = (now,measured) if measured else None
+                    if has_game and isinstance(axis_states, dict):
+                        probe_axis = None
+                        for ax_name, fb_side, fb_idx in (('Left_X', 'Left', 0), ('Left_Y', 'Left', 1),
+                                                         ('Right_X', 'Right', 0), ('Right_Y', 'Right', 1)):
+                            st = axis_states.get(ax_name)
+                            if st and st.get('active') and st.get('output') is not None and abs(st['output']) >= .15:
+                                probe_axis = (ax_name, fb_side, fb_idx, st['output'])
+                                break
+                        if probe_axis is not None:
+                            ax_name, fb_side, fb_idx, pub_val = probe_axis
+                            fb_pair = measured.get(fb_side) if measured else None
+                            fb_val = fb_pair[fb_idx] if fb_pair else None
+                            if fb_val is None or abs(fb_val) < .02:
+                                if fb_mismatch_since is None or fb_mismatch_axis != ax_name:
+                                    fb_mismatch_since = now
+                                    fb_mismatch_axis = ax_name
+                                elif not fb_mismatch_logged and now - fb_mismatch_since >= .35:
+                                    fb_mismatch_logged = True
+                                    _log_event('native_feedback_mismatch', axis=ax_name,
+                                               published=round(pub_val, 3),
+                                               fb=round(fb_val, 3) if fb_val is not None else None,
+                                               fb_present=bool(measured), has_game=has_game,
+                                               writes=self.pad.writes)
+                            else:
+                                if fb_mismatch_logged:
+                                    _log_event('native_feedback_recovered', axis=ax_name,
+                                               published=round(pub_val, 3), fb=round(fb_val, 3),
+                                               has_game=has_game)
+                                fb_mismatch_since = None
+                                fb_mismatch_logged = False
+                                fb_mismatch_axis = None
+                        else:
+                            fb_mismatch_since = None
+                            fb_mismatch_logged = False
+                            fb_mismatch_axis = None
                 with self.lock:
                     if (self.layout_writer is not None or config['schema_version'] == 5) and (
                             epoch != self.epoch or frame_version != self.version or revision != self.profile_revision):
@@ -1580,6 +1999,9 @@ class Worker:
             raw.enabled.set()
             try:
                 self.pad.release()
+                self._release_vjoy()
+                if self.pc_bridge is not None:
+                    self.pc_bridge.close()
             except Exception as error:
                 print('cleanup_error:', repr(error), flush=True)
             raw.thread.join(1)

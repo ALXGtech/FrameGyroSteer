@@ -26,7 +26,7 @@ from source_inventory import MODULES
 
 from payload_install import digest, directory, mode, regular_bytes
 
-PIN = '3ef7da87d852d25b46a662502bc0b8dc3395f0ce027780ddffe4f3aa2144579b'
+PIN = 'c77630e32be2df3939a621d8d6195ebc6b7c114e481d81b3c831ee2f46a7ebf8'
 
 BASE = Path('.local/share/FrameGyroSteer')
 
